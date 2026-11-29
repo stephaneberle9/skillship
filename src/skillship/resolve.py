@@ -10,6 +10,11 @@ Which skills and files ship is the same for every target. What a target makes
 of them depends on its layout, so everything below is resolved once per
 distinct layout of the profile's targets, as a `Variant`.
 
+A plugin the profile lists under `provided` reaches the recipient from another
+marketplace. Its skills never ship from this distro: the closure stops at them,
+a mention of one is no dangling mention, and a delivered plugin whose skills
+require one depends on `<plugin>@<marketplace>` instead.
+
 The delivered text is rewritten (see `rewrite`). In a flattening layout, the
 `skills` and `plugin` shapes and a flattened marketplace, that includes
 flattening, and a mention of a source plugin flattening cannot rewrite blocks
@@ -124,6 +129,15 @@ class Resolution:
         default_factory=dict
     )  # ref -> shipped skills suggesting it
     dangling: list[Dangling] = field(default_factory=list)
+    provided: dict[str, list[str]] = field(
+        default_factory=dict
+    )  # skill of a provided plugin -> shipped skills requiring it
+    provided_used: set[str] = field(
+        default_factory=set
+    )  # provided plugins something that ships relies on
+    provided_by: dict[str, list[str]] = field(
+        default_factory=dict
+    )  # marketplace `provided` names -> the distros of this repo delivering it
     target_files: list[config.TargetFileSet] = field(default_factory=list)
     variants: list[Variant] = field(default_factory=list)  # one per distinct layout
     errors: list[str] = field(default_factory=list)
@@ -133,7 +147,7 @@ class Resolution:
         return [d for d in self.dangling if d.status == "blocking"]
 
 
-def resolve(repo: SourceRepo, profile: Profile) -> Resolution:
+def resolve(repo: SourceRepo, profile: Profile, cross_check: bool = True) -> Resolution:
     res = Resolution()
     queue: deque[str] = deque()
     # `exclude` takes skills out of what `include` matches; what a shipped skill
@@ -144,14 +158,22 @@ def resolve(repo: SourceRepo, profile: Profile) -> Resolution:
         if not ids:
             res.errors.append(f"`exclude: {pattern}` matches no skill")
         excluded |= set(ids)
+    for plugin in sorted(set(profile.provided) - set(repo.plugin_names())):
+        res.errors.append(f"`provided: {plugin}` is no plugin of the source repo")
+    elsewhere = {sid for sid, s in repo.skills.items() if s.plugin in profile.provided}
     for pattern in profile.include:
         matched = repo.match(pattern)
-        ids = [sid for sid in matched if sid not in excluded]
+        ids = [sid for sid in matched if sid not in excluded | elsewhere]
         if not matched:
             res.errors.append(f"`include: {pattern}` matches no skill")
-        elif not ids:
+        elif not [sid for sid in matched if sid not in excluded]:
             res.errors.append(
                 f"`include: {pattern}` matches only skills that `exclude` takes out"
+            )
+        elif not ids:
+            res.errors.append(
+                f"`include: {pattern}` matches only skills of plugins that "
+                "`provided` leaves to another marketplace"
             )
         for sid in ids:
             if sid not in res.skills:
@@ -160,7 +182,10 @@ def resolve(repo: SourceRepo, profile: Profile) -> Resolution:
     while queue:
         sid = queue.popleft()
         for dep in repo.skills[sid].requires:
-            if dep not in res.skills:
+            if dep in elsewhere:
+                res.provided.setdefault(dep, []).append(sid)
+                res.provided_used.add(repo.skills[dep].plugin or "")
+            elif dep not in res.skills:
                 res.skills[dep] = f"required by {sid}"
                 res.parent[dep] = sid
                 queue.append(dep)
@@ -186,7 +211,9 @@ def resolve(repo: SourceRepo, profile: Profile) -> Resolution:
 
     for sid in res.skills:
         for ref in repo.skills[sid].suggests:
-            if ref not in res.skills:
+            if ref in elsewhere:
+                res.provided_used.add(repo.skills[ref].plugin or "")
+            elif ref not in res.skills:
                 res.suggested.setdefault(ref, []).append(sid)
 
     for layout, targets in profile_mod.layouts(profile):
@@ -209,7 +236,64 @@ def resolve(repo: SourceRepo, profile: Profile) -> Resolution:
             res.errors.append(
                 f"`acknowledge: {pattern}` matches no dangling mention -- remove it"
             )
+    for plugin in sorted(set(profile.provided) & set(repo.plugin_names())):
+        if plugin not in res.provided_used:
+            res.errors.append(
+                f"`provided: {plugin}`: nothing that ships requires, names or "
+                "depends on that plugin -- remove it"
+            )
+    if cross_check and not res.errors:
+        _check_provided(repo, profile, res)
     return res
+
+
+def _check_provided(repo: SourceRepo, profile: Profile, res: Resolution) -> None:
+    """Hold `provided` against the distros of this repo that deliver the named marketplaces.
+
+    A distro that delivers a marketplace of that name must deliver each provided
+    plugin there, with every skill of it that a skill shipped here requires.
+    A marketplace no distro of this repo delivers cannot be checked.
+    """
+    markets = set(profile.provided.values())
+    # marketplace -> (distro, delivered plugins, shipped skills) per delivering distro
+    found: dict[str, list[tuple[str, set[str], set[str]]]] = defaultdict(list)
+    for name in profile_mod.distro_names(repo.root):
+        if name == profile.name:
+            continue
+        try:
+            other = profile_mod.load(repo.root, name)
+        except SkillshipError:
+            continue  # reported when that distro is locked
+        delivers = {
+            t["layout"].marketplace for t in other.targets if t["layout"].is_marketplace
+        }
+        if not delivers & markets:
+            continue
+        theirs = resolve(repo, other, cross_check=False)
+        for var in theirs.variants:
+            if var.layout.is_marketplace and var.layout.marketplace in markets:
+                found[str(var.layout.marketplace)].append(
+                    (name, {p.name for p in var.plugins}, set(theirs.skills))
+                )
+    for plugin, market in sorted(profile.provided.items()):
+        distros = found.get(market, [])
+        res.provided_by[market] = sorted({name for name, _, _ in distros})
+        if not distros:
+            continue
+        names = ", ".join(f"`{n}`" for n in res.provided_by[market])
+        having = [skills for _, plugins, skills in distros if plugin in plugins]
+        if not having:
+            res.errors.append(
+                f"`provided: {plugin}`: distro {names} delivers marketplace "
+                f"`{market}` without a plugin `{plugin}`"
+            )
+            continue
+        for ref, by in sorted(res.provided.items()):
+            if ref.startswith(f"{plugin}:") and not any(ref in s for s in having):
+                res.errors.append(
+                    f"`{ref}` is required by {', '.join(f'`{s}`' for s in sorted(by))}, "
+                    f"but distro {names} does not ship it to marketplace `{market}`"
+                )
 
 
 def _variant(
@@ -240,7 +324,7 @@ def _variant(
             "root skills have no `.claude-plugin/plugin.json` naming one"
         )
     if layout.has_plugins:
-        var.plugins = _plugins(repo, layout, sources, res)
+        var.plugins = _plugins(repo, profile, layout, sources, res)
     var.generated = list(
         layout.generated(
             [p.name for p in var.plugins], profile_mod.readme(profile, layout)
@@ -251,7 +335,7 @@ def _variant(
     if agensi or layout.shape == "plugin":
         var.uploads = upload.analyze(repo, layout, agensi, res.files, res.extras, texts)
         var.errors += var.uploads.errors
-    var.dead_links = _dead_links(repo, layout, res, var)
+    var.dead_links = _dead_links(repo, layout, res, var, profile.provided)
     return var
 
 
@@ -394,14 +478,21 @@ def merge_mcp(
 
 
 def _plugins(
-    repo: SourceRepo, layout: Layout, sources: list[str], res: Resolution
+    repo: SourceRepo,
+    profile: Profile,
+    layout: Layout,
+    sources: list[str],
+    res: Resolution,
 ) -> list[PluginEntry]:
     """The delivered plugins, with `dependencies` trimmed to the plugins that ship.
 
     A dependency on an unshipped plugin of this repo is replaced by the shipped
     plugins it brings along, because Claude Code installs dependencies
     transitively and a skill may rely on that. A dependency on a plugin of
-    another marketplace is kept: the recipient can install it from there.
+    another marketplace is kept: the recipient can install it from there. A
+    plugin the profile lists under `provided` is such a plugin, named
+    `<plugin>@<marketplace>`; a delivered plugin depends on it when its source
+    does, and also when one of its skills requires a skill of it.
     """
     market = repo.marketplace().get("name")
     root_name = repo.home_plugin_name()
@@ -410,6 +501,19 @@ def _plugins(
     if root_name:
         local[root_name] = ""  # the root plugin, by name
     shipped = {names[p] for p in sources}
+    provided = profile.provided
+    # delivered plugin -> the provided plugins its shipped skills require
+    required: dict[str, list[str]] = defaultdict(list)
+    for ref, by in sorted(res.provided.items()):
+        for sid in by:
+            home = names[repo.skills[sid].plugin or ""]
+            plugin = repo.skills[ref].plugin or ""
+            if plugin not in required[home]:
+                required[home].append(plugin)
+
+    def elsewhere(name: str) -> str:
+        res.provided_used.add(name)
+        return f"{name}@{provided[name]}"
 
     def split(dep: Any) -> tuple[str, bool]:
         """A dependency's plugin name, and whether it is a plugin of this repo."""
@@ -417,7 +521,8 @@ def _plugins(
             name, where = str(dep.get("name", "")), dep.get("marketplace")
         else:
             name, _, where = str(dep).partition("@")
-        return name, name in local and (not where or where == market)
+        ours = name in local and (not where or where == market)
+        return name, ours and name not in provided
 
     def deps_of(name: str) -> list[Any]:
         found = repo.manifest(local[name] or None).get("dependencies", [])
@@ -430,6 +535,8 @@ def _plugins(
         while stack:
             dep = stack.pop()
             dep_name, ours = split(dep)
+            if not ours and dep_name in provided and dep_name in local:
+                dep = elsewhere(dep_name)
             if not ours:
                 if dep not in out:
                     out.append(dep)
@@ -439,6 +546,9 @@ def _plugins(
                     out.append(dep_name)
                 else:
                     stack += reversed(deps_of(dep_name))
+        for plugin in required.get(name, []):
+            if elsewhere(plugin) not in out:
+                out.append(elsewhere(plugin))
         return out
 
     plugin_names = sorted(n for n in shipped if n)
@@ -456,12 +566,20 @@ def _plugins(
 # -- rewriting --------------------------------------------------------------
 
 
-def rewriter(repo: SourceRepo, layout: Layout, shipped: list[str]) -> Rewriter:
+def rewriter(
+    repo: SourceRepo,
+    layout: Layout,
+    shipped: list[str],
+    provided: dict[str, str] | None = None,
+) -> Rewriter:
     skills_of: dict[str, set[str]] = defaultdict(set)
     for s in repo.skills.values():
         if s.plugin:  # shared-material too: `requires` can name it
             skills_of[s.plugin].add(s.name)
-    return Rewriter(dict(skills_of), set(shipped), layout.flattens, layout.merged)
+    elsewhere = {sid for sid, s in repo.skills.items() if s.plugin in (provided or {})}
+    return Rewriter(
+        dict(skills_of), set(shipped), layout.flattens, layout.merged, elsewhere
+    )
 
 
 def rewrite_file(
@@ -509,7 +627,7 @@ def _rewrite(
     repo: SourceRepo, profile: Profile, layout: Layout, res: Resolution, var: Variant
 ) -> dict[str, str]:
     """Count the rewrites; returns the delivered SKILL.md text of each skill."""
-    rw = rewriter(repo, layout, list(res.skills))
+    rw = rewriter(repo, layout, list(res.skills), profile.provided)
     texts: dict[str, str] = {}
     acknowledged = {p for p in profile.acknowledge if p in repo.plugin_names()}
     group = {
@@ -564,7 +682,11 @@ _PLACEHOLDER = re.compile(r"[<>\[\]{}]|\.\.\.|…")
 
 
 def _dead_links(
-    repo: SourceRepo, layout: Layout, res: Resolution, var: Variant
+    repo: SourceRepo,
+    layout: Layout,
+    res: Resolution,
+    var: Variant,
+    provided: dict[str, str] | None = None,
 ) -> list[DeadLink]:
     """Relative links of delivered Markdown that resolve in the source repo but not in the delivery.
 
@@ -624,7 +746,11 @@ def _dead_links(
                 continue  # a file merged into this one; `connectors.retarget` points it here
             line = text.count("\n", 0, m.start()) + 1
             out.append(
-                DeadLink(f"{src}:{line}", target, _link_fix(repo, source_target))
+                DeadLink(
+                    f"{src}:{line}",
+                    target,
+                    _link_fix(repo, source_target, provided or {}),
+                )
             )
     return out
 
@@ -644,11 +770,16 @@ def _normjoin(base: str, path: str) -> str | None:
     return "/".join(parts) or "."
 
 
-def _link_fix(repo: SourceRepo, target: str) -> str:
+def _link_fix(repo: SourceRepo, target: str, provided: dict[str, str]) -> str:
+    plugin, rel = extra_source(repo, target)
+    if plugin in provided:
+        return (
+            "reword the link in the source: the recipient has plugin "
+            f"`{plugin}` from marketplace `{provided[plugin]}`, outside this delivery"
+        )
     for sid, skill in repo.skills.items():
         if (target + "/").startswith(repo.rel(skill.path) + "/"):
             return f"include: [{sid}]"
-    _, rel = extra_source(repo, target)
     if rel in (".mcp.json", "CONNECTORS.md", "connectors") or rel.startswith(
         "connectors/"
     ):
@@ -672,6 +803,7 @@ def _dangling(repo: SourceRepo, profile: Profile, res: Resolution) -> list[Dangl
     for sid, s in repo.skills.items():
         if not s.is_shared:
             by_name[s.name].append(sid)
+    provided = profile.provided
     out = []
     for sid in res.skills:
         skill = repo.skills[sid]
@@ -696,6 +828,7 @@ def _dangling(repo: SourceRepo, profile: Profile, res: Resolution) -> list[Dangl
                     ]
                     if not candidates or any(c in res.skills for c in candidates):
                         continue
+                    there = [c for c in candidates if repo.skills[c].plugin in provided]
                     before = block[max(0, m.start() - 8) : m.start()]
                     after = block[m.end() : m.end() + 8]
                     if not (
@@ -704,6 +837,9 @@ def _dangling(repo: SourceRepo, profile: Profile, res: Resolution) -> list[Dangl
                         or re.match(r"\s+skills?\b", after)
                         or re.search(r"\bskills?\s+$", before)
                     ):
+                        continue
+                    if there:  # the recipient has it from another marketplace
+                        res.provided_used.add(repo.skills[there[0]].plugin or "")
                         continue
                     ref = candidates[0]
                     if ref in acknowledged:

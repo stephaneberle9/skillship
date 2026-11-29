@@ -193,6 +193,17 @@ def _lock(repo: SourceRepo, args: argparse.Namespace) -> int:
 def _report(repo: SourceRepo, prof: profile.Profile, res: Resolution) -> None:
     files = sum(len(f) for f in res.files.values()) + len(res.extras)
     print(f"{prof.name}: {len(res.skills)} skills, {files} files")
+    for plugin, market in sorted(prof.provided.items()):
+        refs = sorted(r for r in res.provided if r.startswith(f"{plugin}:"))
+        needs = f": requires {', '.join(refs)}" if refs else ""
+        print(f"  provided by marketplace `{market}`, not shipped: `{plugin}`{needs}")
+        by = res.provided_by.get(market)
+        if by:
+            print(f"    checked against distro {', '.join(f'`{n}`' for n in by)}")
+        elif not res.errors:
+            print(
+                f"    not checked: no distro of this repo delivers marketplace `{market}`"
+            )
     if res.suggested:
         print("  suggested by a shipped skill, not shipped:")
         for ref, by in sorted(res.suggested.items()):

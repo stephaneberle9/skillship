@@ -144,6 +144,13 @@ apply a batch blind:
   - a rewording in the source when the mention is wrong everywhere, for example
     missing the "when installed" a soft reference needs (that makes it
     `conditional`, and fixes every distro at once);
+  - `provided:` when the recipient has that skill's whole plugin from another
+    marketplace, typically one a second distro delivers to. Listed as
+    `<marketplace>: [<plugin>]`, it keeps the plugin's skills out of this
+    distro even where a shipped skill requires one, and makes the delivered
+    plugins depend on `<plugin>@<marketplace>`. Use it for two marketplaces
+    one audience has side by side; never to shorten a delivery for a recipient
+    who lacks the other marketplace;
   - `exclude:` to keep a skill out that an `include` glob matches. It cannot
     take out what a shipped skill requires: the lock fails then and names the
     chain, and the requirement has to change in the source first (`requires`
@@ -207,6 +214,7 @@ or loses, not which YAML lines moved:
 | `skills[].id` | A skill ships or stops shipping; `reason` says which include or `requires` chain pulled it |
 | `skills[].files` | A file of a shipped skill appears, disappears or was renamed |
 | `extras` | License and MCP extras |
+| `provided` | Plugins the recipient has from another marketplace, with the skills of each that a shipped skill requires; a new `required` entry means that marketplace must deliver that skill |
 | `suggested`, `dangling` | Soft references and their sites; informational |
 | `layouts[]` | One entry per distinct layout, with the `targets` that use it; a new entry means a target was added or changed shape |
 | `layouts[].generated`, `.plugins` | Generated manifests and READMEs, the delivered plugins and their trimmed `dependencies`, in that layout |

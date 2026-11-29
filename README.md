@@ -115,6 +115,36 @@ names skills that must never reach this recipient: it takes them out of what
 `include` matches, as in a glob with one exception. It cannot take out what a
 shipped skill requires; the lock fails then, and names the chain.
 
+`provided` names plugins of the source repo that the recipient has from another
+marketplace, for example because a second distro delivers them there:
+
+```yaml
+provided:
+  acme-common:        # the other marketplace's name
+    - ledger          # a plugin of the source repo
+```
+
+The skills of a provided plugin never ship from this distro, not even when a
+shipped skill requires one, so nothing is delivered twice. A mention of such a
+skill is no dangling mention, and a `suggests` entry naming one stays. A
+delivered plugin depends on `ledger@acme-common` when its source plugin depends
+on `ledger`, or when one of its skills requires a skill of `ledger`. The
+generated `marketplace.json` lists `acme-common` under
+`allowCrossMarketplaceDependenciesOn`, without which Claude Code does not
+install a dependency from another marketplace; so it does for every other
+marketplace a delivered plugin depends on. The recipient must have added that
+marketplace. A relative link into a provided plugin blocks the lock, because no
+path leads from one marketplace into another: name the skill or the plugin in
+the source instead. `provided` needs a layout with plugins, and an entry that
+nothing shipped relies on fails the lock.
+
+When another distro of the source repo delivers a marketplace of that name,
+`lock` holds the two against each other: that distro must deliver each
+provided plugin, with every skill of it that a skill shipped here requires, or
+the lock fails and names the skill. The lock records the distro under
+`provided[].delivered-by`. A marketplace that no distro of the repo delivers
+cannot be checked, and `lock` says so.
+
 What ships is stated once, for the whole distro. How it is laid out is stated
 per target, so one distro can go out in several forms at once: here as a zip of
 skills, as a plugin to upload, and as a marketplace in ACME's repository.
@@ -171,7 +201,8 @@ layout:
 
 A generated `plugin.json` keeps the source plugin's fields except `repository`,
 `homepage` and component paths, and its `dependencies` name only plugins that
-ship, plus those of other marketplaces. `layout.root` puts the tree in a
+ship, plus those of other marketplaces, `provided` plugins among them.
+`layout.root` puts the tree in a
 subdirectory, and `layout.marketplace` names the marketplace (default: the
 distro name). A `git` target takes the shapes `skills` and `marketplace`.
 

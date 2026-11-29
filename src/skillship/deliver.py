@@ -43,7 +43,14 @@ from typing import Any
 
 from skillship import ci, config, gitops, lockfile
 from skillship import profile as profile_mod
-from skillship.build import RECORD, DeliveredFile, delivered, json_bytes, normalized
+from skillship.build import (
+    ALLOW,
+    RECORD,
+    DeliveredFile,
+    delivered,
+    json_bytes,
+    normalized,
+)
 from skillship.errors import SkillshipError
 from skillship.layout import MANIFEST, MARKETPLACE, Layout
 from skillship.profile import Profile
@@ -571,6 +578,13 @@ def _merge_marketplace(target: Path, ours: bytes, previous: list[str]) -> bytes:
     theirs["plugins"] = kept + [entries[n] for n in sorted(entries)]
     for key in ("name", "owner"):
         theirs.setdefault(key, mine[key])
+    # the marketplaces the delivered plugins depend on, added to the recipient's
+    # own; none is taken away, since a plugin of theirs may need it
+    allowed = theirs.get(ALLOW)
+    allowed = list(allowed) if isinstance(allowed, list) else []
+    allowed += [m for m in mine.get(ALLOW, []) if m not in allowed]
+    if allowed:
+        theirs[ALLOW] = allowed
     return json_bytes(theirs)
 
 

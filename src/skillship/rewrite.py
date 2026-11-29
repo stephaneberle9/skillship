@@ -4,7 +4,8 @@ The source is never changed; these apply to the delivered copy only, and the
 lock counts them per file (`skillship lock --explain` prints each one).
 
 **Pruning, every shape.** A delivered SKILL.md keeps only the `metadata.suggests`
-entries that ship. An entry naming a skill the recipient does not get points
+entries that ship, and those of a plugin the recipient has from another
+marketplace (`provided` in the profile). An entry naming a skill the recipient does not get points
 at nothing in the delivered tree, and the plugin checks fail it as `REQUIRE`.
 The lock's `suggested` section still records what was suggested.
 
@@ -90,9 +91,12 @@ class Rewriter:
         shipped: set[str],
         flattening: bool,
         merged: str | None = None,
+        elsewhere: set[str] | None = None,
     ) -> None:
         self.skills_of = skills_of
         self.shipped_ids = shipped
+        # skills of plugins the recipient has from another marketplace
+        self.elsewhere = elsewhere or set()
         self.shipped = {
             p: {s for s in skills if f"{p}:{s}" in shipped}
             for p, skills in skills_of.items()
@@ -171,6 +175,9 @@ class Rewriter:
             if r:
                 owner, name = r.group(1) or plugin, r.group(2)
                 sid = f"{owner}:{name}" if owner else name
+            if sid in self.elsewhere:
+                kept.append(ref)  # there under its plugin's name, as written
+                continue
             if sid not in self.shipped_ids:
                 changes += 1  # dropped
                 continue

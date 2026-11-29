@@ -26,6 +26,22 @@
       "description": "Skills a delivered file names that do not ship, accepted as they are.",
       "$ref": "#/$defs/patterns"
     },
+    "provided": {
+      "description": "Plugins of the source repo the recipient has from another marketplace, as `<marketplace>: [<plugin>, ...]`. Their skills never ship from this distro: a shipped skill that requires one depends on the plugin there, as `<plugin>@<marketplace>`.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "minItems": 1,
+        "uniqueItems": true
+      }
+    },
     "plugin-extras": {
       "type": "object",
       "additionalProperties": false,

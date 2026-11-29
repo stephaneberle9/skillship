@@ -72,6 +72,8 @@ class Profile:
     include: list[str]
     exclude: list[str] = field(default_factory=list)
     acknowledge: list[str] = field(default_factory=list)
+    # source plugin -> the marketplace the recipient has it from, see `provided`
+    provided: dict[str, str] = field(default_factory=dict)
     file_excludes: list[str] = field(default_factory=list)
     license: str = "inherit"
     # as written, plus `layout`: the target's `Layout`, defaults filled in
@@ -236,6 +238,31 @@ def load(source_root: Path, name: str) -> Profile:
             target["layout"] = layout
     if problems:
         raise SkillshipError(f"{where} is invalid:\n" + "\n".join(problems))
+    provided: dict[str, str] = {}
+    for market, plugins in data.get("provided", {}).items():
+        for plugin in plugins:
+            if plugin in provided:
+                problems.append(
+                    f"  provided: `{plugin}` comes from `{provided[plugin]}` and "
+                    f"`{market}` -- name one marketplace"
+                )
+            provided[plugin] = market
+    for i, target in enumerate(targets):
+        layout = target.get("layout")
+        if not provided or not isinstance(layout, Layout):
+            continue
+        if not layout.has_plugins:
+            problems.append(
+                f"  targets/{i}: a delivery without plugins cannot depend on the "
+                "plugins `provided` names -- use shape `plugin` or `marketplace`"
+            )
+        elif layout.marketplace in provided.values():
+            problems.append(
+                f"  targets/{i}/layout: the marketplace `{layout.marketplace}` is the "
+                "one `provided` names -- a marketplace does not provide for itself"
+            )
+    if problems:
+        raise SkillshipError(f"{where} is invalid:\n" + "\n".join(problems))
     profile = Profile(
         name=name,
         path=path,
@@ -244,6 +271,7 @@ def load(source_root: Path, name: str) -> Profile:
         include=data["include"],
         exclude=data.get("exclude", []),
         acknowledge=data.get("acknowledge", []),
+        provided=provided,
         file_excludes=data.get("files", {}).get("exclude", []),
         license=data.get("license", "inherit"),
         targets=targets,

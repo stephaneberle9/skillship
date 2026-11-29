@@ -170,7 +170,7 @@ def delivered(
     """
     layout = Layout.from_lock(lock)
     shipped = [entry["id"] for entry in lock.get("skills", [])]
-    rw = rewriter(repo, layout, shipped)
+    rw = rewriter(repo, layout, shipped, profile.provided)
     out: dict[str, DeliveredFile] = {}
     listed: dict[str | None, list[tuple[str, str]]] = {}  # plugin -> (skill, SKILL.md)
 
@@ -336,7 +336,31 @@ def _marketplace(
         item["source"] = f"./plugins/{name}"
         entries.append(item)
     owner = repo.marketplace().get("owner") or {"name": repo.name()}
-    return {"name": lock["layout"]["marketplace"], "owner": owner, "plugins": entries}
+    name = lock["layout"]["marketplace"]
+    out = {"name": name, "owner": owner, "plugins": entries}
+    allowed = other_marketplaces(plugins.values(), name)
+    if allowed:
+        out[ALLOW] = allowed
+    return out
+
+
+# Claude Code installs a dependency from another marketplace only when the
+# marketplace of the depending plugin lists that marketplace here.
+ALLOW = "allowCrossMarketplaceDependenciesOn"
+
+
+def other_marketplaces(plugins: Any, own: str) -> list[str]:
+    """The marketplaces, besides `own`, that the delivered plugins' dependencies name."""
+    found = set()
+    for entry in plugins:
+        for dep in entry.get("dependencies") or []:
+            if isinstance(dep, dict):
+                where = dep.get("marketplace")
+            else:
+                where = str(dep).partition("@")[2]
+            if where and where != own:
+                found.add(str(where))
+    return sorted(found)
 
 
 def _readme(

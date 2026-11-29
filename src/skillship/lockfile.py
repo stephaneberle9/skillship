@@ -48,6 +48,20 @@ def render(profile: Profile, res: Resolution) -> str:
         data["target-files"] = {
             tfs.name: _target_file_set(tfs) for tfs in res.target_files
         }
+    if profile.provided:
+        data["provided"] = [
+            {
+                "plugin": plugin,
+                "marketplace": market,
+                "delivered-by": res.provided_by.get(market, []),
+                "required": [
+                    {"ref": ref, "by": sorted(by)}
+                    for ref, by in sorted(res.provided.items())
+                    if ref.startswith(f"{plugin}:")
+                ],
+            }
+            for plugin, market in sorted(profile.provided.items())
+        ]
     if res.suggested:
         data["suggested"] = [
             {"ref": ref, "by": sorted(by)} for ref, by in sorted(res.suggested.items())

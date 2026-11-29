@@ -9,6 +9,7 @@ from conftest import git, skill_md, write_profile
 
 from skillship import profile
 from skillship.cli import main
+from skillship.deliver import _merge_marketplace
 from skillship.errors import SkillshipError
 from skillship.resolve import resolve
 from skillship.rewrite import Rewriter
@@ -216,6 +217,8 @@ def test_shape_marketplace_delivers_the_source_plugins_with_trimmed_manifests(so
                 "source": "./plugins/ledger",
             },
         ],
+        # billing depends on a plugin there, and Claude Code asks for this list
+        "allowCrossMarketplaceDependenciesOn": ["other-market"],
     }
     # repository dropped, license dropped (`license: none`), dependencies kept
     assert json.loads(files["plugins/billing/.claude-plugin/plugin.json"]) == {
@@ -289,6 +292,181 @@ def test_a_dependency_on_an_unshipped_plugin_becomes_what_it_brings_along(source
         ("billing", ["ledger"]),
         ("ledger", []),
     ]
+
+
+# -- provided: plugins the recipient has from another marketplace ------------
+
+PROVIDED = INCLUDE + "provided: {shared-market: [ledger]}\n"
+
+
+def test_a_provided_plugin_does_not_ship_and_becomes_a_dependency(source):
+    files = build(source, PROVIDED, "{shape: marketplace, marketplace: acme-market}")
+    assert not [f for f in files if f.startswith("plugins/ledger/")]
+    assert "plugins/billing/skills/invoice-knowledge/SKILL.md" in files
+    market = json.loads(files[".claude-plugin/marketplace.json"])
+    assert [p["name"] for p in market["plugins"]] == ["billing"]
+    assert market["allowCrossMarketplaceDependenciesOn"] == [
+        "other-market",
+        "shared-market",
+    ]
+    manifest = json.loads(files["plugins/billing/.claude-plugin/plugin.json"])
+    assert manifest["dependencies"] == ["ledger@shared-market", "outside@other-market"]
+    # the recipient has the suggested skill, so the entry stays
+    export = files["plugins/billing/skills/invoice-export/SKILL.md"]
+    assert "ledger:ledger-audit" in export.split("---")[1]
+    assert "- `ledger@shared-market`" in files["plugins/billing/README.md"]
+    lock = (source / "distros/acme/distro.lock.yaml").read_text()
+    assert "- plugin: ledger\n  marketplace: shared-market\n" in lock
+    assert "ref: ledger:ledger-knowledge" in lock
+
+
+def test_a_mention_of_a_provided_skill_is_not_dangling(source):
+    # invoice-draft names `/ledger:ledger-audit`, which blocks while ledger is ours
+    text = PROVIDED.replace("invoice-export", "invoice-draft")
+    write_profile(source, "acme", text + target("{shape: marketplace}"))
+    res = resolve(SourceRepo(source), profile.load(source, "acme"))
+    assert not res.errors and not res.dangling and not res.suggested
+
+
+def test_a_skill_requiring_a_provided_skill_makes_its_plugin_depend_on_it(source):
+    manifest = source / "plugins/billing/.claude-plugin/plugin.json"
+    manifest.write_text(json.dumps({"name": "billing"}))
+    res = resolved(source, PROVIDED, "{shape: marketplace}")
+    assert [(p.name, p.dependencies) for p in res.plugins] == [
+        ("billing", ["ledger@shared-market"])
+    ]
+
+
+def test_a_flattened_plugin_depends_on_a_provided_plugin_too(source):
+    res = resolved(source, PROVIDED, "{shape: plugin}")
+    assert not res.errors
+    assert [p.dependencies for p in res.plugins] == [
+        ["ledger@shared-market", "outside@other-market"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (
+            INCLUDE + "provided: {shared-market: [nope]}\n",
+            "`provided: nope` is no plugin of the source repo",
+        ),
+        (
+            (
+                "recipient: A\ninclude: [ledger:tax-report]\n"
+                "provided: {shared-market: [billing]}\n"
+            ),
+            "`provided: billing`: nothing that ships requires, names or depends on",
+        ),
+        (
+            (
+                "recipient: A\ninclude: [ledger:tax-report, billing:invoice-draft]\n"
+                "provided: {shared-market: [billing]}\n"
+            ),
+            (
+                "`include: billing:invoice-draft` matches only skills of plugins that "
+                "`provided` leaves to another marketplace"
+            ),
+        ),
+    ],
+)
+def test_provided_entries_that_do_nothing_are_refused(source, text, message):
+    res = resolved(source, text, "{shape: marketplace}")
+    assert any(message in e for e in res.errors)
+
+
+@pytest.mark.parametrize(
+    ("text", "layout", "message"),
+    [
+        (PROVIDED, "{shape: skills}", "a delivery without plugins cannot depend"),
+        (
+            PROVIDED,
+            "{shape: marketplace, marketplace: shared-market}",
+            "a marketplace does not provide for itself",
+        ),
+        (
+            INCLUDE + "provided: {one: [ledger], two: [ledger]}\n",
+            "{shape: marketplace}",
+            "name one marketplace",
+        ),
+    ],
+)
+def test_provided_needs_plugins_and_another_marketplace(source, text, layout, message):
+    write_profile(source, "acme", text + target(layout))
+    with pytest.raises(SkillshipError, match=message):
+        profile.load(source, "acme")
+
+
+def other_distro(source, include):
+    """A second distro of the source repo, delivering the marketplace `provided` names."""
+    write_profile(
+        source,
+        "shared",
+        f"recipient: ACME\ninclude: [{include}]\nlicense: none\n"
+        + target("{shape: marketplace, marketplace: shared-market}"),
+    )
+
+
+def test_provided_is_checked_against_the_distro_delivering_that_marketplace(source):
+    other_distro(source, "ledger:*")
+    write_profile(source, "acme", PROVIDED + target("{shape: marketplace}"))
+    res = resolve(SourceRepo(source), profile.load(source, "acme"))
+    assert not res.errors
+    assert res.provided_by == {"shared-market": ["shared"]}
+
+
+def test_a_required_skill_the_other_distro_does_not_ship_is_refused(source):
+    other_distro(source, "ledger:tax-report")
+    res = resolved(source, PROVIDED, "{shape: marketplace}")
+    assert any(
+        "`ledger:ledger-knowledge` is required by `billing:invoice-knowledge`, but "
+        "distro `shared` does not ship it to marketplace `shared-market`" in e
+        for e in res.errors
+    )
+
+
+def test_a_provided_plugin_the_other_distro_does_not_deliver_is_refused(source):
+    spare = source / "plugins/spare"
+    (spare / ".claude-plugin").mkdir(parents=True)
+    (spare / ".claude-plugin/plugin.json").write_text(json.dumps({"name": "spare"}))
+    (spare / "skills/extra").mkdir(parents=True)
+    (spare / "skills/extra/SKILL.md").write_text(skill_md("extra"))
+    git(source, "add", "-A")
+    other_distro(source, "spare:extra")
+    res = resolved(source, PROVIDED, "{shape: marketplace}")
+    assert any(
+        "distro `shared` delivers marketplace `shared-market` without a plugin "
+        "`ledger`" in e
+        for e in res.errors
+    )
+
+
+def test_the_recipients_allowlist_is_kept_and_extended(tmp_path):
+    theirs = tmp_path / "marketplace.json"
+    theirs.write_text(
+        json.dumps(
+            {
+                "name": "theirs",
+                "plugins": [{"name": "own", "source": "./plugins/own"}],
+                "allowCrossMarketplaceDependenciesOn": ["their-market"],
+            }
+        )
+    )
+    ours = json.dumps(
+        {
+            "name": "acme",
+            "owner": {"name": "O"},
+            "plugins": [{"name": "billing", "source": "./plugins/billing"}],
+            "allowCrossMarketplaceDependenciesOn": ["shared-market"],
+        }
+    ).encode()
+    merged = json.loads(_merge_marketplace(theirs, ours, []))
+    assert merged["allowCrossMarketplaceDependenciesOn"] == [
+        "their-market",
+        "shared-market",
+    ]
+    assert [p["name"] for p in merged["plugins"]] == ["own", "billing"]
 
 
 def test_shape_marketplace_needs_a_plugin_for_root_skills(tmp_path):
