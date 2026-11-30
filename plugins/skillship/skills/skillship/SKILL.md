@@ -28,7 +28,8 @@ and the judgment around them.
 - **Run the pinned version.** Read `distros/.skillship-version` in the source
   repo and run `uvx skillship@<version> …`. Without that file, run
   `uvx skillship …` once, note the version `--version` reports, and offer to
-  write it there, so CI and every local run agree.
+  write it there, so CI and every local run agree. Raising the pin also means
+  re-copying the lock check (*Checking the locks on every commit*).
 - **Commands run from the source repo**, or with `-C <source-repo>`.
 - **Nothing leaves the machine unless the user asks.** `lock`, `build`, `drift`
   and `deliver --dry-run` are local and safe. A real `deliver` with a `git`
@@ -202,6 +203,13 @@ it once after wiring it in and show the result. With `SKILLSHIP_FROM` set to a
 skillship checkout it runs that working tree instead of the pinned release;
 that is for trying an unreleased skillship, never a setting to commit or to
 give a CI job.
+
+**Keep the copy current.** Nothing in the source repo tracks the copy against
+this template, so it drifts unnoticed. Whenever this skill works in a source repo
+that has a copy (in `scripts/plugin-checks/local/` or `scripts/`), and always when
+`distros/.skillship-version` moves, compare the copy with the template. If they
+differ, show the diff and offer to copy the template over it unchanged; a change
+the repository needs belongs in this template, not in its copy.
 
 ## Explaining a lock diff
 
