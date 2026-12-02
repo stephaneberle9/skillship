@@ -173,6 +173,14 @@ target zips that tree as `<distro>-<shape>.zip`:
 | `plugin` | One plugin holding every shipped skill: `.claude-plugin/plugin.json`, a README and `skills/<skill>/` | Uploads it as a plugin in Claude Desktop or claude.ai, where it carries the name and description of its manifest |
 | `marketplace` | A marketplace: `plugins/<plugin>/` per source plugin that ships a skill, one or several, each with a generated `plugin.json` and README, and a `.claude-plugin/marketplace.json` listing them | Unpacks it and adds the directory with `/plugin marketplace add <directory>` in Claude Code |
 
+A generated README lists the delivered skills and then tells users of agents
+other than Claude (Codex, Cursor, Gemini CLI, GitHub Copilot, OpenCode) how to take
+them: copy the folders under `skills/` into the directory the agent reads, such
+as `~/.agents/skills/`. It names what differs there, and only what the delivery
+has: skill names without plugin prefix, dependencies to copy by hand, background
+skills, MCP servers to register. It gives no install steps for Claude, since how
+the receiver installs depends on the target.
+
 Two archives of the same shape would write the same file; give one of them a
 `name`, which replaces the whole file name.
 

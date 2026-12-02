@@ -250,6 +250,35 @@ def test_shape_marketplace_readme_lists_the_shipped_skills_only(source):
     assert "- [`ledger`](../ledger/README.md)\n- `outside@other-market`\n" in readme
 
 
+def test_readme_tells_other_agents_how_to_take_the_skills(source):
+    readme = build(source, INCLUDE, "{shape: marketplace}")["plugins/billing/README.md"]
+    skills, rest = readme.split("## Other agents")
+    other, dependencies = rest.split("## Dependencies")
+    assert "## Skills" in skills
+    assert "[`skills/`](skills/)" in other and "`~/.agents/skills/`" in other
+    assert "- **Skill names** carry no plugin prefix." in other
+    assert "- **Dependencies** are not installed for you" in other
+    assert "**MCP servers**" not in other and "**Background skills**" not in other
+    assert "- [`ledger`](../ledger/README.md)" in dependencies
+
+
+def test_readme_names_only_what_the_plugin_has_for_other_agents(source):
+    path = source / "plugins/ledger/skills/ledger-rules/SKILL.md"
+    path.write_text(
+        path.read_text().replace(
+            "name: ledger-rules\n", "name: ledger-rules\nuser-invocable: false\n"
+        )
+    )
+    files = build(
+        source, INCLUDE + "plugin-extras: {mcp: true}\n", "{shape: marketplace}"
+    )
+    other = files["plugins/ledger/README.md"].split("## Other agents")[1]
+    assert "- **MCP servers** from [`.mcp.json`](.mcp.json)" in other
+    assert "- **Background skills** may be listed" in other
+    assert "**Dependencies**" not in other
+    assert "**MCP servers**" not in files["plugins/billing/README.md"]
+
+
 def test_background_skills_get_their_own_table(source):
     path = source / "plugins/ledger/skills/ledger-rules/SKILL.md"
     path.write_text(

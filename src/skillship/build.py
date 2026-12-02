@@ -399,6 +399,12 @@ def _readme(
             "",
         ]
     deps = (entry or {}).get("dependencies") or []
+    if rows[True] or rows[False]:
+        lines += _other_agents(
+            dependencies=bool(deps),
+            mcp=(base / ".mcp.json").as_posix() in out,
+            background=bool(rows[False]),
+        )
     if deps:
         lines += [
             "## Dependencies",
@@ -414,6 +420,41 @@ def _readme(
                 lines.append(f"- `{name}`")
         lines.append("")
     return "\n".join(lines)
+
+
+def _other_agents(dependencies: bool, mcp: bool, background: bool) -> list[str]:
+    """How an agent other than Claude takes the skills, and what differs there.
+
+    skillship does not know how the recipient installs the delivery in Claude
+    (an upload, a marketplace, a copy), so the README gives no Claude steps.
+    The copy route holds for every shape, because each keeps its skills in one
+    `skills/` directory beside the README.
+    """
+    intro = (
+        "The skills follow the open [Agent Skills](https://agentskills.io) format, so "
+        "agents other than Claude can use them too. Copy the folders under "
+        "[`skills/`](skills/) into the skills directory your agent reads: "
+        "`~/.agents/skills/` is read by Codex, Cursor, Gemini CLI, GitHub Copilot and "
+        "OpenCode. To update, copy them again."
+    )
+    names = (
+        "- **Skill names** carry no plugin prefix. Invoke a skill by its bare name, in "
+        "your agent's own syntax."
+    )
+    lines = ["## Other agents", "", intro, "", names]
+    if dependencies:
+        lines.append(
+            "- **Dependencies** are not installed for you: copy the skills of the "
+            "plugins under [Dependencies](#dependencies) as well."
+        )
+    if background:
+        lines.append("- **Background skills** may be listed like any other skill.")
+    if mcp:
+        lines.append(
+            "- **MCP servers** from [`.mcp.json`](.mcp.json) have to be added to your "
+            "agent's own MCP configuration."
+        )
+    return [*lines, ""]
 
 
 def _frontmatter(data: bytes) -> dict[str, Any]:

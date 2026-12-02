@@ -265,7 +265,10 @@ installed. Ship its target or reword the path in the source.
   | `<distro>-plugin.zip` | Uploads it in Claude Desktop or claude.ai under *Plugins › Add › Upload plugin*; for Claude Code, unzips it into `~/.claude/skills/<plugin>/` |
   | `<distro>-marketplace.zip` | Unzips it to a folder that stays, adds that folder as a marketplace (`/plugin marketplace add <folder>`, or the Marketplaces tab of `/plugins` in VS Code) and installs the plugins. Claude Code loads a local marketplace in place, so moving or deleting the folder breaks them; it does not take the zip itself |
 
-  For a one-off hand-over, the skills zip alone covers every receiver. Tell a
+  A receiver with an agent other than Claude copies the folders under `skills/`
+  of any of the three into `~/.agents/skills/`; the generated README says so
+  under *Other agents*. For a one-off hand-over, the skills zip alone covers
+  every receiver. Tell a
   receiver who uploads it not to rename the file, since the plugin takes its
   name from it.
 - **Git targets, locally:** `deliver <name> --dry-run` first: it clones,
