@@ -402,10 +402,10 @@ authenticates through your git credential helper and the `gh` or `glab` login.
 refuses a source repo with uncommitted changes, because the delivery records
 the source commit it was made from.
 
-`.skillship.json`, at the root of the target repo, records the delivery: the
-distro, the source commit, the lock digest, and for every file its
-**ownership class** and a SHA-256. The class decides what the next delivery
-does with the file:
+`.skillship.json`, at the root of the target repo, records the delivery: under
+`distros`, one record per distro, with the source commit, the lock digest, and
+for every file its **ownership class** and a SHA-256. The class decides what
+the next delivery does with the file:
 
 | Class | Files | On the next delivery |
 | --- | --- | --- |
@@ -420,6 +420,20 @@ names, and removes only its files that no longer ship, and drops only its
 plugins' marketplace entries. Anyone who can push to the target can edit the
 record, and an entry added there never makes a delivery delete a file. When
 the commit cannot be rebuilt, nothing is removed, and `deliver` says so.
+
+A target repo can receive several distros, from one source repo or from
+several, for example a shared catalog that each team delivers its own plugins
+into. A delivery reads and writes its own record and leaves the others as they
+are: it checks only its own files for recipient changes, removes only its own
+files, and sets only its own plugins' marketplace entries. Every `owned` file
+and every plugin belongs to one distro, so `deliver` stops when it would write
+a file or a plugin that another distro's record lists. That happens first with
+target files: when two distros bring the same set, one of them opts out with
+`target-files: {<set>: false}`. A target tells its distros apart by name, so
+two source repos need different distro names for the same target. A record
+written before 0.11.0 is a single record at the top level; it is read as it is
+and rewritten under `distros` by the next delivery that changes something, and
+an older skillship then no longer reads the file.
 
 A `seeded` file is the recipient's once created, so `deliver` never looks at
 it again, edited or not. When its template in the source repo changes, the next

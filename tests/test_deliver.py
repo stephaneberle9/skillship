@@ -159,8 +159,39 @@ def checkout(target: Path, where: Path) -> Path:
     return where
 
 
-def record(work: Path) -> dict:
-    return json.loads((work / ".skillship.json").read_text(encoding="utf-8"))
+def record(work: Path, name: str = "acme") -> dict:
+    doc = json.loads((work / ".skillship.json").read_text(encoding="utf-8"))
+    return doc["distros"][name]
+
+
+def put_record(target: Path, tmp: Path, doc: dict) -> None:
+    recipient_commit(target, tmp, {".skillship.json": json.dumps(doc, indent=2) + "\n"})
+
+
+LEDGER = """\
+recipient: ACME
+include: [ledger:tax-report]
+license: none
+targets:
+  - type: git
+    url: {url}
+    branch: main
+    forge: github
+    layout:
+      shape: marketplace
+      flatten: true
+      plugin-name: {plugin}
+      plugin-description: ACME ledger.
+{extra}"""
+
+
+def second_distro(source: Path, target: Path, plugin: str, extra: str) -> None:
+    """A second distro of the same source repo for the same target, locked and committed."""
+    text = LEDGER.format(url=target.as_uri(), plugin=plugin, extra=extra)
+    write_profile(source, "acme-ledger", text)
+    git(source, "add", "-A")
+    assert run(source, "lock", "acme-ledger") == 0
+    commit(source, "second distro")
 
 
 def recipient_commit(target: Path, tmp: Path, edit: dict[str, str]) -> None:
@@ -253,8 +284,9 @@ def test_deliver_pushes_one_signed_commit_by_ownership(
     assert market["name"] == "acme" and market["owner"] == {"name": "ACME"}
     assert [p["name"] for p in market["plugins"]] == ["theirs", "acme-billing"]
 
+    doc = json.loads((work / ".skillship.json").read_text(encoding="utf-8"))
+    assert list(doc) == ["distros"] and list(doc["distros"]) == ["acme"]
     rec = record(work)
-    assert rec["distro"] == "acme"
     assert rec["source"] == "source@" + git(distro, "rev-parse", "HEAD").strip()
     assert rec["plugins"] == ["acme-billing"]
     ownership = {p: m["ownership"] for p, m in rec["files"].items()}
@@ -566,16 +598,95 @@ def test_a_recipients_gitlab_ci_file_is_never_edited(
     assert (work / ".gitlab-ci.yml").read_text() == "stages: [test]\n"
 
 
-def test_a_target_holding_another_distro_is_refused(
+def test_two_distros_share_a_target(distro: Path, target: Path, tmp_path: Path):
+    second_distro(distro, target, "acme-ledger", "target-files: {checks: false}\n")
+    assert run(distro, "deliver", "acme") == 0
+    assert run(distro, "deliver", "acme-ledger") == 0
+    work = checkout(target, tmp_path / "check")
+    ledger = "plugins/acme-ledger/skills/tax-report/SKILL.md"
+    assert KNOWLEDGE in record(work)["files"]
+    assert ledger not in record(work)["files"]
+    theirs = record(work, "acme-ledger")
+    assert ledger in theirs["files"]
+    assert theirs["plugins"] == ["acme-ledger"]
+    assert not [p for p in theirs["files"] if p.startswith("checks/")]
+    market = json.loads((work / ".claude-plugin/marketplace.json").read_text())
+    assert [p["name"] for p in market["plugins"]] == [
+        "theirs",
+        "acme-billing",
+        "acme-ledger",
+    ]
+
+    # the first distro delivers again: the second one's files and record stay
+    skill = distro / "plugins/billing/skills/invoice-draft/SKILL.md"
+    skill.write_text(skill.read_text(encoding="utf-8") + "\nMore.\n", encoding="utf-8")
+    commit(distro)
+    assert run(distro, "deliver", "acme") == 0
+    work = checkout(target, tmp_path / "check")
+    assert (work / ledger).is_file()
+    assert record(work, "acme-ledger") == theirs
+    market = json.loads((work / ".claude-plugin/marketplace.json").read_text())
+    assert "acme-ledger" in [p["name"] for p in market["plugins"]]
+
+
+def test_a_file_of_another_distros_delivery_is_refused(
+    distro: Path, target: Path, capsys
+):
+    second_distro(distro, target, "acme-ledger", "")  # ships the `checks` set as well
+    assert run(distro, "deliver", "acme") == 0
+    assert run(distro, "deliver", "acme-ledger") == 1
+    err = capsys.readouterr().err
+    assert "belongs to the delivery of distro `acme`" in err
+    assert "target-files: {<set>: false}" in err
+
+
+def test_a_plugin_of_another_distro_is_refused(distro: Path, target: Path, capsys):
+    second_distro(distro, target, "acme-billing", "target-files: {checks: false}\n")
+    assert run(distro, "deliver", "acme") == 0
+    assert run(distro, "deliver", "acme-ledger") == 1
+    assert "plugin `acme-billing` as delivered by distro `acme`" in (
+        capsys.readouterr().err
+    )
+
+
+def test_a_record_of_the_old_form_is_read_and_rewritten(
     distro: Path, target: Path, tmp_path: Path, capsys
 ):
-    recipient_commit(
-        target,
-        tmp_path,
-        {".skillship.json": json.dumps({"distro": "other", "files": {}})},
-    )
+    assert run(distro, "deliver", "acme") == 0
+    work = checkout(target, tmp_path / "edit")
+    put_record(target, tmp_path, {"distro": "acme", **record(work)})
+    assert run(distro, "deliver", "acme") == 0
+    assert "up to date" in capsys.readouterr().out
+    skill = distro / "plugins/billing/skills/invoice-draft/SKILL.md"
+    skill.write_text(skill.read_text(encoding="utf-8") + "\nMore.\n", encoding="utf-8")
+    commit(distro)
+    assert run(distro, "deliver", "acme") == 0
+    work = checkout(target, tmp_path / "check")
+    assert "distro" not in record(work)
+    assert (work / KNOWLEDGE).is_file()
+
+
+def test_an_old_record_of_another_distro_is_kept(
+    distro: Path, target: Path, tmp_path: Path
+):
+    other = {"files": {}, "source": "elsewhere@" + "0" * 40}
+    put_record(target, tmp_path, {"distro": "other", **other})
+    assert run(distro, "deliver", "acme") == 0
+    work = checkout(target, tmp_path / "check")
+    assert record(work, "other") == other
+    assert KNOWLEDGE in record(work)["files"]
+
+
+def test_a_distro_of_the_same_name_from_another_source_is_refused(
+    distro: Path, target: Path, tmp_path: Path, capsys
+):
+    assert run(distro, "deliver", "acme") == 0
+    work = checkout(target, tmp_path / "edit")
+    forged = record(work)
+    forged["source"] = "elsewhere@" + "0" * 40
+    put_record(target, tmp_path, {"distros": {"acme": forged}})
     assert run(distro, "deliver", "acme") == 1
-    assert "holds the delivery of distro `other`" in capsys.readouterr().err
+    assert "delivered from `elsewhere`" in capsys.readouterr().err
 
 
 def test_merge_request_mode_needs_gitlab(distro: Path, target: Path, capsys):
@@ -721,9 +832,7 @@ def test_a_forged_record_entry_never_deletes_a_recipient_file(
         "ownership": "owned",
         "sha256": content_hash("README.md", readme),
     }
-    recipient_commit(
-        target, tmp_path, {".skillship.json": json.dumps(forged, indent=2) + "\n"}
-    )
+    put_record(target, tmp_path, {"distros": {"acme": forged}})
     assert run(distro, "deliver", "acme") == 0
     assert "`README.md` no longer ships, but the source does not confirm" in (
         capsys.readouterr().out

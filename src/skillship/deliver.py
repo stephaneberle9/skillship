@@ -14,6 +14,12 @@ Everything else in the target repo is never written. Before applying, every
 recipient changed it, and `deliver` stops until it is merged back with
 `skillship drift` or discarded with `--overwrite`.
 
+A target repo can receive several distros, from one source repo or from
+several: `.skillship.json` holds one record per distro, and a delivery reads
+and writes its own. Every `owned` file and every plugin belongs to one distro;
+a delivery that would write a file or a plugin of another distro's record
+stops.
+
 When the source template of a `seeded` file changed since the recipient last
 heard of it, the delivery commit, and the pull or merge request, carry a patch
 from that version to the new one, for the recipient to apply if they want it.
@@ -247,22 +253,90 @@ def inside(clone: Path, path: str) -> Path:
     return current
 
 
-def read_record(clone: Path, name: str) -> dict[str, Any]:
+def read_records(clone: Path) -> dict[str, dict[str, Any]]:
+    """The record of every distro delivered into the clone, by distro name.
+
+    A record written before a target could hold several distros is one record
+    at the top level, named by its `distro` key.
+    """
     path = inside(clone, RECORD)
     if not path.is_file():
         return {}
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as exc:
         raise SkillshipError(f"the target's {RECORD} is not valid JSON: {exc}") from exc
-    if not isinstance(record, dict) or not isinstance(record.get("files"), dict):
-        raise SkillshipError(f"the target's {RECORD} is not a skillship record")
-    if record.get("distro") != name:
+    bad = SkillshipError(f"the target's {RECORD} is not a skillship record")
+    if not isinstance(doc, dict):
+        raise bad
+    if "distros" in doc:
+        records = doc["distros"]
+        if not isinstance(records, dict):
+            raise bad
+    else:
+        doc = dict(doc)
+        records = {doc.pop("distro", None): doc}
+    for name, record in records.items():
+        if (
+            not isinstance(name, str)
+            or not isinstance(record, dict)
+            or not isinstance(record.get("files"), dict)
+        ):
+            raise bad
+    return records
+
+
+def read_record(repo: SourceRepo, clone: Path, name: str) -> dict[str, Any]:
+    """The record of distro `name` in the clone; empty before its first delivery there.
+
+    A record of that name written from another source repo is another distro
+    that happens to share the name. It is told apart by its source commit, which
+    this source repo then lacks, so a renamed source repo keeps its record.
+    """
+    record = read_records(clone).get(name, {})
+    other, _, sha = str(record.get("source", "")).rpartition("@")
+    if other and other != repo.name() and not gitops.has_commit(repo.root, sha):
         raise SkillshipError(
-            f"the target holds the delivery of distro `{record.get('distro')}`, not `{name}`; "
-            "one target repo receives one distro"
+            f"the target holds a distro `{name}` delivered from `{other}`, not from "
+            f"`{repo.name()}`; a target tells its distros apart by name, so give "
+            "this one another name"
         )
     return record
+
+
+def write_record(clone: Path, name: str, record: dict[str, Any]) -> None:
+    """Set the record of distro `name`; the other distros' records stay as they are."""
+    records = read_records(clone)
+    records[name] = record
+    inside(clone, RECORD).write_bytes(
+        (json.dumps({"distros": records}, indent=2, sort_keys=True) + "\n").encode()
+    )
+
+
+def check_shared_target(clone: Path, name: str, new: Delivery) -> None:
+    """Refuse a delivery that would write a file or a plugin of another distro's record."""
+    for other, record in sorted(read_records(clone).items()):
+        if other == name:
+            continue
+        plugins = sorted(set(new.plugins) & set(record.get("plugins") or []))
+        if plugins:
+            raise SkillshipError(
+                f"the target holds plugin `{plugins[0]}` as delivered by distro "
+                f"`{other}`; a plugin is delivered by one distro"
+            )
+        for path, f in sorted(new.files.items()):
+            theirs = record["files"].get(path)
+            if (
+                f.ownership == "owned"
+                and isinstance(theirs, dict)
+                and theirs.get("ownership") in ("owned", "seeded", "merged")
+            ):
+                raise SkillshipError(
+                    f"`{path}` belongs to the delivery of distro `{other}` in the "
+                    "target; a file is delivered by one distro. Leave it out of "
+                    f"`{name}`: `files.exclude` for a skill's file, "
+                    "`target-files: {<set>: false}` for a target file."
+                )
 
 
 def sha256(data: bytes) -> str:
@@ -367,7 +441,8 @@ def _deliver_git(
     try:
         clone = tmp / "target"
         branch = gitops.clone(target["url"], target.get("branch"), clone)
-        old = read_record(clone, profile.name)
+        old = read_record(repo, clone, profile.name)
+        check_shared_target(clone, profile.name, new)
         drifted = [
             d
             for d in drift(clone, old)
@@ -389,12 +464,8 @@ def _deliver_git(
         record = _apply(
             repo, sha, clone, profile, new, old, forge, out, base[1] if base else None
         )
-        record.update(
-            {"distro": profile.name, "source": source, "lock-digest": lock_digest}
-        )
-        inside(clone, RECORD).write_bytes(
-            (json.dumps(record, indent=2, sort_keys=True) + "\n").encode()
-        )
+        record.update({"source": source, "lock-digest": lock_digest})
+        write_record(clone, profile.name, record)
 
         gitops.git(clone, "add", "-A")
         # the executable bit, also where the file system has none (Windows)

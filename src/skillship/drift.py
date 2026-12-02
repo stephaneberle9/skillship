@@ -63,7 +63,7 @@ def drift_report(
         clone = tmp / "target"
         with ci.credentials(target["url"], forge):
             gitops.clone(target["url"], target.get("branch"), clone)
-        record = read_record(clone, profile.name)
+        record = read_record(repo, clone, profile.name)
         drifted = drift(clone, record)
         if not drifted:
             return []

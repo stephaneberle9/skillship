@@ -276,6 +276,12 @@ installed. Ship its target or reword the path in the source.
   Report what it would change. Run the real delivery only when asked. `deliver`
   refuses uncommitted changes in the source repo, because the delivery records
   the source commit.
+- **A target that receives several distros**, from this source repo or from
+  others: each delivery changes only its own files, plugins and record. Before
+  adding a distro to such a target, read the target's `.skillship.json` for
+  what the others deliver, and opt the new distro out of every target-file set
+  another one already brings (`target-files: {<set>: false}`); the dry run
+  names any file or plugin that still collides.
 - **Git targets, from CI:** set up once per distro, per
   [references/ci-delivery.md](references/ci-delivery.md): the target repo's
   token, a delivery-only signing key, the source repo's secrets and variables,
@@ -329,8 +335,18 @@ interactive session; see
   `archive` with `layout: {shape: plugin}`; drop a `skill-upload` target and
   `upload.inline-shared`. Then lock again. Archives are now named
   `<distro>-<shape>.zip`.
-- **"the target holds the delivery of distro …"**: one target repo receives one
-  distro.
+- **"belongs to the delivery of distro …"** or **"plugin … as delivered by
+  distro …"**: the target also receives another distro, and both would write
+  the same file or plugin. One of them leaves it out: a target-file set with
+  `target-files: {<set>: false}`, a skill's file with `files.exclude`, a plugin
+  under another `plugin-name`. Which distro keeps it is the user's call; where
+  the other distro comes from another source repo, that repo's owner has a say.
+- **"the target holds a distro … delivered from …"**: another source repo
+  delivers a distro of the same name into the target. Rename this one's
+  directory under `distros/` and lock again.
+- **"is not a skillship record"** after a second distro reached the target: the
+  pinned version predates 0.11.0, which reads one record per distro. Raise the
+  pin.
 - **"cannot clone"**: the branch is missing or the credentials do not reach the
   repository. `deliver` never makes a repository's first commit, so the
   recipient creates the branch with one commit first.
