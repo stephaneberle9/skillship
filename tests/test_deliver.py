@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from conftest import git, write_profile
 
+from skillship.build import json_text
 from skillship.cli import main
 from skillship.config import forge_of
 from skillship.deliver import content_hash, inside
@@ -535,7 +536,7 @@ def test_a_versioned_plugin_gets_a_patch_bump_when_it_changes(
     work = checkout(target, tmp_path / "edit")
     data = json.loads((work / manifest).read_text())
     data["version"] = "1.0.0"
-    recipient_commit(target, tmp_path, {manifest: json.dumps(data, indent=2) + "\n"})
+    recipient_commit(target, tmp_path, {manifest: json_text(data)})
 
     capsys.readouterr()
     assert (

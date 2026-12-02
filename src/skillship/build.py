@@ -131,7 +131,7 @@ def build(
         if dirty:
             record["dirty"] = True
         contents[RECORD] = DeliveredFile(
-            (json.dumps(record, indent=2, sort_keys=True) + "\n").encode(), 0o644, ""
+            json_text(record, sort_keys=True, ensure_ascii=True).encode(), 0o644, ""
         )
 
         tree = staging / profile.slugs.get(layout, layout.shape)
@@ -475,7 +475,69 @@ def normalized(data: bytes) -> bytes:
     return data.replace(b"\r\n", b"\n")
 
 
+_WIDTH = 80  # prettier's default print width
+
+
+def json_text(data: Any, *, sort_keys: bool = False, ensure_ascii: bool = False) -> str:
+    """`data` as JSON the way prettier prints it, so a recipient's formatter leaves it alone.
+
+    An object takes one line per key. An array stays on one line while it fits
+    the print width, and takes one line per element otherwise, or when it holds
+    an object, or two or more arrays of two or more elements each.
+    """
+
+    def scalar(v: Any) -> str:
+        return json.dumps(v, ensure_ascii=ensure_ascii)
+
+    def inline(v: Any) -> str | None:
+        """`v` on one line; None when it breaks whatever the width."""
+        if isinstance(v, dict):
+            return None if v else "{}"
+        if isinstance(v, (list, tuple)):
+            if len(v) > 1 and all(
+                isinstance(e, (list, tuple)) and len(e) > 1 for e in v
+            ):
+                return None
+            parts = [inline(e) for e in v]
+            if any(p is None for p in parts):
+                return None
+            return "[" + ", ".join(p for p in parts if p is not None) + "]"
+        return scalar(v)
+
+    def render(v: Any, indent: int, used: int, comma: int) -> str:
+        """`v`, starting `used` columns into a line indented by `indent`, a comma after it or not."""
+        one = inline(v)
+        fits = (
+            not isinstance(v, (list, tuple)) or used + len(one or "") + comma <= _WIDTH
+        )
+        if one is not None and fits:
+            return one
+        pad = " " * (indent + 2)
+        lines = []
+        if isinstance(v, dict):
+            items = sorted(v.items()) if sort_keys else list(v.items())
+            for i, (k, value) in enumerate(items):
+                key = scalar(str(k)) + ": "
+                last = i == len(items) - 1
+                lines.append(
+                    pad + key + render(value, indent + 2, len(pad) + len(key), not last)
+                )
+            brackets = "{}"
+        else:
+            for i, e in enumerate(v):
+                lines.append(pad + render(e, indent + 2, len(pad), i < len(v) - 1))
+            brackets = "[]"
+        return f"{brackets[0]}\n" + ",\n".join(lines) + f"\n{' ' * indent}{brackets[1]}"
+
+    return render(data, 0, 0, 0) + "\n"
+
+
 def json_bytes(data: Any) -> bytes:
+    return json_text(data).encode("utf-8")
+
+
+def canonical_json(data: Any) -> bytes:
+    """The form a record's hash of a JSON file is taken over; it never changes with the layout."""
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 

@@ -448,6 +448,12 @@ announcement always reaches the target repo. The record keeps the commit a file
 was seeded from (`seeded-from`) and the version announced last
 (`source-sha256`), so each change is announced once.
 
+The JSON files skillship writes (each `plugin.json`, `marketplace.json`,
+`.skillship.json`) are laid out as [prettier](https://prettier.io) lays out
+JSON: one line per key, and an array on one line while it fits 80 columns. A
+recipient who formats JSON with prettier, as the hook baseline delivered with
+the plugin checks does, gets no diff from them.
+
 Every other file of the target repo is never written. When the recipient
 versions a delivered plugin (`version` in its `plugin.json`), `deliver` keeps
 that version and raises its patch number whenever the plugin's files change;

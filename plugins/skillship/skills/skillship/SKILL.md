@@ -289,6 +289,13 @@ installed. Ship its target or reword the path in the source.
   [templates/deliver-distros.yml](templates/deliver-distros.yml)), and a dry run
   from the Actions tab.
 
+The manifests and the record a delivery writes are laid out as prettier lays
+out JSON, so a recipient's prettier hook leaves them alone. A recipient's
+pipeline that fails on codespell or prettier after a delivery is therefore
+about the delivered skills' own files: the source repo's `.codespellrc` and
+`.prettierignore` belong among the target files, as `seeded` entries of
+`distros/skillship.yaml`.
+
 A failed gate stops the delivery before anything is pushed. Read which check
 failed: a finding in the delivered skills is fixed in the source; a finding in
 the recipient's own files is theirs to fix, so tell the user what to pass on.

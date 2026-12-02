@@ -53,8 +53,10 @@ from skillship.build import (
     ALLOW,
     RECORD,
     DeliveredFile,
+    canonical_json,
     delivered,
     json_bytes,
+    json_text,
     normalized,
 )
 from skillship.errors import SkillshipError
@@ -309,7 +311,7 @@ def write_record(clone: Path, name: str, record: dict[str, Any]) -> None:
     records = read_records(clone)
     records[name] = record
     inside(clone, RECORD).write_bytes(
-        (json.dumps({"distros": records}, indent=2, sort_keys=True) + "\n").encode()
+        json_text({"distros": records}, sort_keys=True, ensure_ascii=True).encode()
     )
 
 
@@ -356,7 +358,7 @@ def content_hash(path: str, data: bytes) -> str:
             return sha256(data)
         if isinstance(manifest, dict):
             manifest.pop("version", None)
-            return sha256(json_bytes(manifest))
+            return sha256(canonical_json(manifest))
     return sha256(data)
 
 
