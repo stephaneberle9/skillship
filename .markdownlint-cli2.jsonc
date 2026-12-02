@@ -1,0 +1,15 @@
+// Paths markdownlint-cli2 and the VS Code markdownlint extension skip. The
+// rules themselves are in .markdownlint.jsonc.
+{
+  "ignores": [
+    // Copies kept byte-identical to their source, the claude-plugin-knowledge
+    // skill, which wraps at a different width.
+    "scripts/plugin-checks/**",
+
+    // Generated or installed, never written here.
+    ".pytest_cache/**",
+    ".ruff_cache/**",
+    ".venv/**",
+    "htmlcov/**"
+  ]
+}

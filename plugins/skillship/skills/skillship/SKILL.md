@@ -93,10 +93,10 @@ repo":
    A `plugin` holds every shipped skill in one plugin, named after the distro
    and described by a generated sentence that lists the included skills; set
    `name` and `description` on its layout when the defaults read badly, which
-   the sentence does once it lists more than a few skills. A marketplace keeps the source's
-   plugins unless its layout says `flatten: true`, which merges them into one
-   plugin (`plugin-name`, `plugin-description`); use that for a `git` target
-   whose recipient wants one plugin beside their own.
+   the sentence does once it lists more than a few skills. A marketplace keeps
+   the source's plugins unless its layout says `flatten: true`, which merges
+   them into one plugin (`plugin-name`, `plugin-description`); use that for a
+   `git` target whose recipient wants one plugin beside their own.
 
    `skills`, `plugin` and a flattened marketplace flatten: the source plugins
    do not survive, and their `.mcp.json` and `CONNECTORS.md` files are merged

@@ -26,6 +26,7 @@ any other Agent Skills–compatible agent.
   - [Take recipient changes back](#take-recipient-changes-back)
   - [Deliver from CI](#deliver-from-ci)
 - [Claude Code Plugin](#claude-code-plugin)
+- [Other agents](#other-agents)
 - [Command Reference](#command-reference)
 - [Contributing](#contributing)
 - [License](#license)
@@ -185,7 +186,8 @@ Two archives of the same shape would write the same file; give one of them a
 `name`, which replaces the whole file name.
 
 A `plugin` is named after the distro and described by a sentence naming the
-included skills, without code formatting, since the clients print it as text. `name` and `description` on its layout say otherwise:
+included skills, without code formatting, since the clients print it as text.
+`name` and `description` on its layout say otherwise:
 
 ```yaml
 layout:
@@ -365,10 +367,10 @@ paths into it rewritten to `../../shared/…`. A distro of one skill becomes a
 single skill instead. A pack skill sees its own folder and `shared/` only, so
 paths to other skills are listed under `uploads.unresolved`. Its frontmatter
 keeps `name`, `description`, `license`, `compatibility`, `metadata` and
-`allowed-tools` plus the listing fields Agensi reads (`summary`, `version`, `tags`, `keywords`, `use_cases`,
-`docs_url`). The lock enforces Agensi's limits for an upload from an agent:
-at most 100 files, 5 MB and 50 skills, text only, no executables and no bundled
-dependencies.
+`allowed-tools` plus the listing fields Agensi reads (`summary`, `version`,
+`tags`, `keywords`, `use_cases`, `docs_url`). The lock enforces Agensi's limits
+for an upload from an agent: at most 100 files, 5 MB and 50 skills, text only,
+no executables and no bundled dependencies.
 
 `build` also writes `<name>.preflight.md`, a heuristic of Agensi's security
 scan: its eight checks (file structure, file types, dangerous commands,
@@ -590,7 +592,57 @@ through recipient drift, and submit an Agensi pack.
 /plugin install skillship@skillship
 ```
 
+To update, run `/plugin marketplace update skillship`. For Codex, Cursor,
+Gemini CLI, GitHub Copilot and other agents, see [Other agents](#other-agents).
+
 See [plugins/skillship/README.md](plugins/skillship/README.md).
+
+## Other agents
+
+The `skillship` skill follows the open [Agent Skills](https://agentskills.io)
+format, so agents other than Claude can use it: Codex, Cursor, Gemini CLI,
+GitHub Copilot and others. Pick the first route your agent supports.
+
+**GitHub Copilot CLI and Codex** read this repository as a plugin marketplace:
+
+```shell
+# GitHub Copilot CLI
+copilot plugin marketplace add stephaneberle9/skillship
+copilot plugin install skillship@skillship
+
+# Codex: add the marketplace, then install the plugin from /plugins in a session
+codex plugin marketplace add stephaneberle9/skillship
+```
+
+To update, run `copilot plugin marketplace update skillship` and
+`copilot plugin update skillship`, or
+`codex plugin marketplace upgrade skillship`.
+
+**Any agent with a skills directory** (Cursor, Gemini CLI, OpenCode and the two
+above) can take the skill from the
+[`skills` installer](https://github.com/vercel-labs/skills), which needs
+Node.js:
+
+```shell
+npx skills add stephaneberle9/skillship --skill skillship
+```
+
+To update, run `npx skills update`.
+
+**Without an installer**, copy the skill from a clone into the directory your
+agent reads. `~/.agents/skills/` is read by every agent named above:
+
+```shell
+git clone https://github.com/stephaneberle9/skillship.git
+cp -r skillship/plugins/skillship/skills/* ~/.agents/skills/
+```
+
+To update, run `git pull` in the clone and copy again.
+
+Outside Claude Code the skill carries no plugin prefix: invoke it by its bare
+name, in your agent's own syntax, `$skillship` in Codex and `/skillship` in most
+others. It runs the CLI through `uvx` in every agent, so it needs
+[uv](https://docs.astral.sh/uv/).
 
 ## Command Reference
 

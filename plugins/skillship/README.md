@@ -5,26 +5,10 @@ dangling-report walk-throughs, lock-diff explanations, CI delivery setup,
 recipient drift and Agensi submission. Designed for [Claude
 Code](https://claude.com/product/claude-code).
 
-- [Installation \& Updates](#installation--updates)
 - [What It Does](#what-it-does)
 - [Skills](#skills)
+- [Installation \& Updates](#installation--updates)
 - [Example Workflows](#example-workflows)
-
-## Installation & Updates
-
-**Install:**
-
-```text
-/plugin marketplace add stephaneberle9/skillship
-/plugin install skillship@skillship
-```
-
-**Update:** `/plugin marketplace update skillship`, or turn on automatic updates
-for the marketplace in `/plugin`.
-
-The skill runs the CLI through `uvx` at the version pinned in your source repo's
-`distros/.skillship-version`, so it needs [uv](https://docs.astral.sh/uv/).
-Delivery setup from CI uses the GitHub CLI (`gh`).
 
 ## What It Does
 
@@ -53,6 +37,26 @@ passes through the conversation.
 | Skill | Description |
 | --- | --- |
 | `/skillship` | Drive skillship: draft a distro, lock it and walk through the dangling report, explain a lock diff, choose each target's shape, set up CI delivery to a git target, go through recipient drift, and submit an Agensi pack. |
+
+## Installation & Updates
+
+**Install:**
+
+```text
+/plugin marketplace add stephaneberle9/skillship
+/plugin install skillship@skillship
+```
+
+**Update:** `/plugin marketplace update skillship`, or turn on automatic updates
+for the marketplace in `/plugin`.
+
+The skill runs the CLI through `uvx` at the version pinned in your source repo's
+`distros/.skillship-version`, so it needs [uv](https://docs.astral.sh/uv/).
+Delivery setup from CI uses the GitHub CLI (`gh`).
+
+**Other agents:** The steps above are for Claude Code. For Codex, Cursor, Gemini
+CLI, GitHub Copilot and others, see [Other agents](../../README.md#other-agents)
+in the main README.
 
 ## Example Workflows
 
