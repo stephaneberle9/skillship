@@ -42,6 +42,22 @@ Ask which forge hosts the target and which `mode` the profile sets.
 | GitLab, `merge-request` | Project access token (*Settings › Access tokens* of the target project) | Scopes `api` and `write_repository`, role Developer or higher |
 | GitLab, `push` | Project access token, or a deploy token with `write_repository` | A protected branch needs a role allowed to push there; a deploy token's user name goes into `DISTRO_<KEY>_DEPLOY_USER` |
 
+- **One token per source repo and target**, never one shared by every source
+  that delivers into the same target (skillship 0.11.0 lets one target receive
+  several distros). A shared token gives each source's CI the others' rights,
+  and its expiry stops every delivery at once.
+- **Name a GitLab token as an actor:** `skillship delivery (<source-repo>)`. The
+  name becomes the display name of the bot user that shows in the target's
+  members list, as the pusher and as the merge request's author; an
+  `UPPER_SNAKE_CASE` name belongs to the secret in step 4, not here. On GitHub
+  the token name is seen by its owner only; the same form works.
+- **Description** (GitLab cuts it off at 255 characters): "Lets skillship
+  deliver plugins into this project from the CI of `<source repo URL>`: clones,
+  then pushes to `<branch>` or opens a merge request. Owner: `<person or
+  team>`."
+- **On GitLab, take `api` and `write_repository` even for `push`** when the
+  target may move to `merge-request` later: a scope cannot be added to a token,
+  only a new token issued.
 - An organization may have to approve a fine-grained token before it works on
   its repositories.
 - Give every token an expiry, and tell the user to note the date: an expired
