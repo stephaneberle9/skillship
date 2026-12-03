@@ -196,6 +196,13 @@
                   "merge-request"
                 ]
               },
+              "commit-message": {
+                "description": "What the delivery commit says. `changes` (default): the subjects of the source commits behind the delivery. `plain`: only the distro and the source commit.",
+                "enum": [
+                  "changes",
+                  "plain"
+                ]
+              },
               "forge": {
                 "enum": [
                   "github",

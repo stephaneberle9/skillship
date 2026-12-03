@@ -127,9 +127,10 @@ def open_pull_request(
 ) -> str:
     """Open a pull or merge request from `head` into `base`; returns its URL.
 
-    An open one is reused, its description replaced by `body`, which describes the
-    branch as the delivery just rewrote it; only one whose source branch is in the
-    target repo itself, never one from a fork that happens to use the same name.
+    An open one is reused, its title and description replaced by `title` and
+    `body`, which describe the branch as the delivery just rewrote it; only one
+    whose source branch is in the target repo itself, never one from a fork that
+    happens to use the same name.
     """
     if forge == "github":
         listed = run(
@@ -141,7 +142,10 @@ def open_pull_request(
         ]
         if found:
             url = found[0]["url"]
-            run(clone_dir, "gh", "pr", "edit", url, "--body-file", "-", input=body)
+            run(
+                clone_dir, "gh", "pr", "edit", url, "--title", title,
+                "--body-file", "-", input=body,
+            )  # fmt: skip
             return url
         out = run(
             clone_dir, "gh", "pr", "create", "--base", base, "--head", head,
@@ -158,7 +162,7 @@ def open_pull_request(
     if found:
         run(
             clone_dir, "glab", "mr", "update", str(found[0]["iid"]),
-            "--description-file", "-", "--yes", input=body,
+            "--title", title, "--description-file", "-", "--yes", input=body,
         )  # fmt: skip
         return found[0].get("web_url", "")
     out = run(
@@ -190,7 +194,7 @@ def _merge_request_api(
     found = _same_project(_gitlab(f"{api}?{query}", "GET"))
     if found:
         iid = found[0]["iid"]
-        _gitlab(f"{api}/{iid}", "PUT", {"description": body})
+        _gitlab(f"{api}/{iid}", "PUT", {"title": title, "description": body})
         return found[0].get("web_url", "")
     created = _gitlab(
         api,

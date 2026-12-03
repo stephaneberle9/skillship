@@ -392,6 +392,7 @@ targets:
     branch: main          # must exist; default: the repository's default branch
     mode: pull-request    # push (default) | pull-request (GitHub) | merge-request (GitLab)
     forge: github         # only when the URL's host does not say it
+    commit-message: plain # changes (default) | plain
 ```
 
 `deliver` clones the target branch, applies the delivery, commits, runs the
@@ -420,6 +421,32 @@ names, and removes only its files that no longer ship, and drops only its
 plugins' marketplace entries. Anyone who can push to the target can edit the
 record, and an entry added there never makes a delivery delete a file. When
 the commit cannot be rebuilt, nothing is removed, and `deliver` says so.
+
+The delivery commit says what the delivery brings, in the source repo's own
+words. Its message lists the subjects of the source commits made since the
+last delivery that touched a file this delivery adds, changes or removes, and
+its subject is the weightiest of them (a breaking change, then `feat`, then
+`fix`, then the rest), with `(+N more)` when there are several:
+
+```text
+feat(invoice-draft): add the reverse-charge case (+1 more)
+
+- docs(invoice-knowledge): correct the VAT table
+- feat(invoice-draft): add the reverse-charge case
+
+Delivery of acme-billing by skillship from source@1f3c…: 3 changed.
+```
+
+A pull or merge request gets the same title and list. Only subjects are
+copied, never a commit body, and a reference such as `#12` is written as
+`<source>#12`, so it does not link to the target repo's issue 12. When files
+come or go, a commit that changed the distro's profile is listed too. Without
+a last delivery, or when no source commit explains the change (generated files
+only), the message is `chore: deliver <distro> from <source>@<sha>`. A source
+commit's subject can name what a recipient should not read; for such a
+recipient, `commit-message: plain` keeps that message for every delivery. The
+source repo needs its history back to the last delivery, so a CI checkout must
+not be shallow (the reusable workflow's is not).
 
 A target repo can receive several distros, from one source repo or from
 several, for example a shared catalog that each team delivers its own plugins

@@ -20,7 +20,7 @@ from conftest import git, write_profile
 from skillship.build import json_text
 from skillship.cli import main
 from skillship.config import forge_of
-from skillship.deliver import content_hash, inside
+from skillship.deliver import content_hash, headline, inside
 from skillship.errors import SkillshipError
 
 GATE = """\
@@ -308,6 +308,104 @@ def test_dry_run_pushes_nothing(distro: Path, target: Path, capsys):
     assert "would deliver to `main` (push)" in out
     assert KNOWLEDGE in out
     assert git(target, "rev-parse", "main") == before
+
+
+DRAFT = "plugins/billing/skills/invoice-draft/SKILL.md"
+
+
+def edit(source: Path, rel: str, message: str) -> None:
+    """Append a line to a source file and commit it as `message`."""
+    path = source / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    before = path.read_text(encoding="utf-8") if path.exists() else ""
+    path.write_text(before + f"\n{message}\n", encoding="utf-8")
+    commit(source, message)
+
+
+def test_the_commit_names_the_source_change_behind_it(
+    distro: Path, target: Path, tmp_path: Path, capsys
+):
+    assert run(distro, "deliver", "acme") == 0
+    edit(distro, DRAFT, "fix(invoice-draft): round the totals (#7)")
+    edit(distro, "notes/internal.md", "docs: note for another recipient")
+    assert run(distro, "deliver", "acme") == 0
+    # `#7` would be the target repo's issue 7
+    assert (
+        "  - fix(invoice-draft): round the totals (source#7)" in capsys.readouterr().out
+    )
+    work = checkout(target, tmp_path / "check")
+    message = git(work, "log", "--format=%B", "-1")
+    head = git(distro, "rev-parse", "HEAD").strip()
+    assert message.splitlines()[:4] == [
+        "fix(invoice-draft): round the totals (source#7)",
+        "",
+        "- fix(invoice-draft): round the totals (source#7)",
+        "",
+    ]
+    assert f"Delivery of acme by skillship from source@{head}: 1 changed." in message
+    assert "another recipient" not in message
+
+
+def test_several_source_changes_are_listed_under_the_weightiest(
+    distro: Path, target: Path, tmp_path: Path
+):
+    assert run(distro, "deliver", "acme") == 0
+    edit(distro, DRAFT, "feat(invoice-draft): add the reverse-charge case")
+    git(
+        distro, "rm", "-q", "plugins/billing/skills/invoice-knowledge/references/vat.md"
+    )
+    assert run(distro, "lock", "acme") == 0
+    commit(distro, "docs(invoice-knowledge): drop the VAT table")
+    assert run(distro, "deliver", "acme") == 0
+    work = checkout(target, tmp_path / "check")
+    assert git(work, "log", "--format=%B", "-1").splitlines()[:4] == [
+        "feat(invoice-draft): add the reverse-charge case (+1 more)",
+        "",
+        "- feat(invoice-draft): add the reverse-charge case",
+        "- docs(invoice-knowledge): drop the VAT table",
+    ]
+
+
+def test_a_target_keeps_the_plain_commit_message(
+    distro: Path, target: Path, tmp_path: Path
+):
+    write_profile(distro, "acme", profile(target, "    commit-message: plain\n"))
+    assert run(distro, "lock", "acme") == 0
+    commit(distro, "plain messages")
+    assert run(distro, "deliver", "acme") == 0
+    edit(distro, DRAFT, "fix(invoice-draft): round the totals")
+    assert run(distro, "deliver", "acme") == 0
+    work = checkout(target, tmp_path / "check")
+    message = git(work, "log", "--format=%B", "-1")
+    assert message.startswith("chore: deliver acme from source@")
+    assert "round the totals" not in message
+
+
+def test_a_delivery_no_source_commit_explains_keeps_the_plain_message(
+    distro: Path, target: Path, tmp_path: Path
+):
+    assert run(distro, "deliver", "acme") == 0
+    recipient_commit(target, tmp_path, {KNOWLEDGE: "edited by the recipient\n"})
+    edit(distro, "notes/internal.md", "docs: note for another recipient")
+    assert run(distro, "deliver", "acme", "--overwrite", KNOWLEDGE) == 0
+    work = checkout(target, tmp_path / "check")
+    assert git(work, "log", "--format=%s", "-1").startswith(
+        "chore: deliver acme from source@"
+    )
+
+
+def test_the_headline_is_the_weightiest_change_and_fits():
+    assert headline(["docs: a"]) == "docs: a"
+    assert (
+        headline(["fix: a", "feat: b", "feat(x): c", "tidy up"])
+        == "feat(x): c (+3 more)"
+    )
+    assert (
+        headline(["feat: a", "refactor(x)!: b", "fix: c"])
+        == "refactor(x)!: b (+2 more)"
+    )
+    long = headline(["feat: " + "x" * 200, "docs: a"])
+    assert len(long) == 100 and long.endswith("… (+1 more)")
 
 
 def test_each_target_gets_its_own_layout(distro: Path, target: Path, capsys):
@@ -1055,3 +1153,23 @@ def test_ci_opens_a_merge_request_through_the_api(
             "remove_source_branch": True,
         },
     )
+
+
+def test_ci_retitles_the_open_merge_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from skillship import gitops
+
+    git(tmp_path, "init", "-q", str(tmp_path / "c"))
+    clone = tmp_path / "c"
+    git(clone, "remote", "add", "origin", "https://gitlab.example.com/acme/plugins.git")
+    calls = []
+
+    def fake(url, method, data=None):
+        calls.append((method, data))
+        return [{"iid": 9, "project_id": 1, "source_project_id": 1, "web_url": "u"}]
+
+    monkeypatch.setattr(gitops, "_gitlab", fake)
+    monkeypatch.setitem(gitops.EXTRA_ENV, "GITLAB_TOKEN", "t")
+    assert gitops.open_pull_request(clone, "gitlab", "main", "h", "T", "B") == "u"
+    assert calls[1] == ("PUT", {"title": "T", "description": "B"})

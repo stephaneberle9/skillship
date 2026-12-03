@@ -67,6 +67,10 @@ from skillship.source import SourceRepo
 GITLAB_CI = ".gitlab-ci.yml"
 _BODY_LIMIT = 60_000  # GitHub caps a PR description at 65,536 characters
 _SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_CONVENTIONAL = re.compile(r"(?P<type>[a-z]+)(\([^)]*\))?(?P<bang>!)?: ")
+_REFERENCE = re.compile(r"(?<![\w/])([#!])(\d+)\b")
+_SUBJECT_LIMIT = 100  # the header length commitlint's conventional preset allows
+_CHANGES_LIMIT = 50  # source commits a message lists; the rest are counted
 
 
 @dataclass
@@ -168,20 +172,12 @@ def delivery(
     return Delivery(files, layout, plugins, gates)
 
 
-def base_delivery(
-    repo: SourceRepo,
-    profile: Profile,
-    record: dict[str, Any],
-    target: dict[str, Any],
-    where: Path,
-) -> tuple[SourceRepo, Delivery] | None:
-    """The source repo at the commit a record names, and the delivery it made; None when unknown.
+def last_source(repo: SourceRepo, record: dict[str, Any]) -> str | None:
+    """The source commit a record names, when it can be trusted; else None.
 
-    `where` receives a worktree of that commit; `remove_worktree` takes it away.
     The record is the recipient's to edit, so its commit counts only when it is
     a full object id of this source repo, and an ancestor of what is delivered
-    now: never a ref, an option, or an unrelated commit picked for what its
-    delivery held.
+    now: never a ref, an option, or an unrelated commit.
     """
     if record.get("dirty"):
         return None
@@ -195,6 +191,104 @@ def base_delivery(
         ).returncode
         != 0
     ):
+        return None
+    return sha
+
+
+def source_changes(
+    repo: SourceRepo,
+    profile: Profile,
+    record: dict[str, Any],
+    sha: str,
+    changed: str,
+    new: Delivery,
+    previous: Delivery | None,
+) -> list[str]:
+    """The subjects of the source commits behind this delivery, oldest first.
+
+    Those since the last delivery that touched the source file of a delivered
+    file this delivery adds, changes or removes (`changed`, as `git diff
+    --name-status` prints it). When files come or go, a commit that touched
+    the profile counts too: a changed `include:` is then the likely reason.
+    Only subjects, never a body, which is written for the source repo's
+    readers. Empty when the last delivery's commit is unknown, or when no
+    source commit explains the change (generated files only).
+    """
+    last = last_source(repo, record)
+    if not last:
+        return []
+    paths: set[str] = set()
+    comes_or_goes = False
+    for line in changed.splitlines():
+        status, _, path = line.partition("\t")
+        comes_or_goes |= status in ("A", "D")
+        for made in (new, previous):
+            f = made.files.get(path) if made else None
+            if f:
+                paths.update(f.parts or ([f.source] if f.source else []))
+    if not paths:
+        return []
+    if comes_or_goes:
+        paths.add(f"distros/{profile.name}/distro.yaml")
+    # every commit of the range with the files it touched, filtered here: the
+    # paths of a large delivery do not fit a command line
+    done = gitops.run(
+        repo.root, "git", "-c", "core.quotePath=false", "log", "--no-merges",
+        "--reverse", "--no-renames", "--name-only", "--format=%x01%s", f"{last}..{sha}",
+        check=False,
+    )  # fmt: skip
+    if done.returncode != 0:
+        return []
+    name = repo.name()
+    changes = []
+    for entry in done.stdout.split("\x01")[1:]:
+        subject, *touched = entry.splitlines()
+        if subject.strip() and paths.intersection(touched):
+            # `#12` would link to the target repo's issue 12, not the source repo's
+            changes.append(_REFERENCE.sub(rf"{name}\1\2", subject.strip()))
+    return changes
+
+
+def headline(changes: list[str]) -> str:
+    """The subject of a delivery that brings `changes`: the weightiest one, and how many more."""
+
+    def rank(subject: str) -> int:
+        m = _CONVENTIONAL.match(subject)
+        if not m:
+            return 0
+        return 4 if m["bang"] else {"feat": 3, "fix": 2}.get(m["type"], 1)
+
+    lead = max(reversed(changes), key=rank)  # the newest among equals
+    more = f" (+{len(changes) - 1} more)" if len(changes) > 1 else ""
+    room = _SUBJECT_LIMIT - len(more)
+    if len(lead) > room:
+        lead = lead[: room - 1].rstrip() + "…"
+    return lead + more
+
+
+def change_list(changes: list[str]) -> str:
+    """`changes` as a list, for a commit message and a PR/MR description alike."""
+    lines = [f"- {c}" for c in changes[:_CHANGES_LIMIT]]
+    if len(changes) > _CHANGES_LIMIT:
+        lines.append(f"- … and {len(changes) - _CHANGES_LIMIT} more")
+    return "\n".join(lines) + "\n"
+
+
+def base_delivery(
+    repo: SourceRepo,
+    profile: Profile,
+    record: dict[str, Any],
+    target: dict[str, Any],
+    where: Path,
+) -> tuple[SourceRepo, Delivery] | None:
+    """The source repo at the commit a record names, and the delivery it made; None when unknown.
+
+    `where` receives a worktree of that commit; `remove_worktree` takes it away.
+    The commit counts only as `last_source` says, so never one picked for what
+    its delivery held.
+    """
+    sha = last_source(repo, record)
+    if not sha:
         return None
     gitops.git(repo.root, "worktree", "add", "--quiet", "--detach", str(where), sha)
     try:
@@ -477,16 +571,25 @@ def _deliver_git(
             if f and f.mode & 0o111 and written:
                 gitops.git(clone, "update-index", "--chmod=+x", "--", path)
         changed = gitops.git(
-            clone, "diff", "--cached", "--name-status", "--", ".", f":!{RECORD}"
-        )
+            clone, "-c", "core.quotePath=false", "diff", "--cached", "--name-status",
+            "--no-renames", "--", ".", f":!{RECORD}",
+        )  # fmt: skip
         if not changed.strip() and record["files"] == old.get("files"):
             out.say(f"{target['url']}: up to date, nothing to deliver")
             return out
+        changes = (
+            source_changes(
+                repo, profile, old, sha, changed, new, base[1] if base else None
+            )
+            if target.get("commit-message", "changes") == "changes"
+            else []
+        )
         _commit(
             clone,
             profile,
             source,
             changed,
+            changes,
             out.seeded,
             out.announced,
             sign=not dry_run,
@@ -497,12 +600,13 @@ def _deliver_git(
         stat = gitops.git(
             clone, "show", "--stat=1000", "--stat-graph-width=20", "--format=", "HEAD"
         ).rstrip()
+        said = [f"  {line}" for line in change_list(changes).splitlines()]
         if dry_run:
             out.say(f"{target['url']}: would deliver to `{branch}` ({mode}):")
-            out.lines += stat.splitlines()
+            out.lines += said + stat.splitlines()
             return out
-        _push(clone, profile, target, forge, mode, branch, source, out)
-        out.lines += stat.splitlines()
+        _push(clone, profile, target, forge, mode, branch, source, changes, out)
+        out.lines += said + stat.splitlines()
         return out
     finally:
         remove_worktree(repo, tmp / "base")
@@ -916,6 +1020,7 @@ def _commit(
     profile: Profile,
     source: str,
     changed: str,
+    changes: list[str],
     seeded: list[SeededUpdate],
     announced: list[Announcement],
     *,
@@ -935,10 +1040,16 @@ def _commit(
         )
         or "no delivered file changed, only the record"
     )
-    message = (
-        f"chore: deliver {profile.name} from {name}@{sha[:12]}\n\n"
-        f"Delivered by skillship from {source}: {summary}.\n"
-    )
+    if changes:
+        message = (
+            f"{headline(changes)}\n\n{change_list(changes)}\n"
+            f"Delivery of {profile.name} by skillship from {source}: {summary}.\n"
+        )
+    else:
+        message = (
+            f"chore: deliver {profile.name} from {name}@{sha[:12]}\n\n"
+            f"Delivered by skillship from {source}: {summary}.\n"
+        )
     notes = _notes(seeded, announced, source, markdown=False)
     if notes:
         message += "\n" + notes
@@ -986,6 +1097,7 @@ def _push(
     mode: str,
     branch: str,
     source: str,
+    changes: list[str],
     out: Outcome,
 ) -> None:
     if mode == "push":
@@ -999,6 +1111,8 @@ def _push(
         f"Delivered by skillship from `{source}`.\n\n"
         f"The branch `{head}` is rewritten by every delivery until this is merged.\n"
     )
+    if changes:
+        body += f"\n## Changes\n\n{change_list(changes)}"
     notes = _notes(out.seeded, out.announced, source, markdown=True)
     if len(body) + len(notes) > _BODY_LIMIT:
         names = ", ".join(f"`{x.path}`" for x in [*out.seeded, *out.announced])
@@ -1008,9 +1122,8 @@ def _push(
         )
     elif notes:
         notes = "\n" + notes
-    url = gitops.open_pull_request(
-        clone, forge, branch, head, f"chore: deliver {profile.name}", body + notes
-    )
+    title = headline(changes) if changes else f"chore: deliver {profile.name}"
+    url = gitops.open_pull_request(clone, forge, branch, head, title, body + notes)
     kind = "pull request" if forge == "github" else "merge request"
     out.say(f"{target['url']}: pushed `{head}`, {kind} {url}")
 
