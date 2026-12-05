@@ -289,6 +289,11 @@ rewrites per file; `skillship lock --explain` prints each one:
 - In the `skills` shape, where the delivery has no plugin at all, a pointer to
   a file of the skill's own plugin loses the plugin: "this plugin's
   `` `CONNECTORS.md` ``" becomes "the `` `CONNECTORS.md` ``".
+- In a delivered `CONNECTORS.md`, the *Used by* column of a table loses the
+  skills of the source repo that do not ship. Its cell is read as clauses
+  separated by `;`: a clause naming only such skills is dropped, a clause that
+  also names a shipped skill keeps that one, a clause naming no skill stays,
+  and a row whose cell ends up empty is dropped.
 
 Any other mention of a source plugin in a flattened delivery blocks the lock,
 since rewriting it would mean guessing. Reword it in the source, or list the

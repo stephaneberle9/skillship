@@ -26,6 +26,13 @@ the skill's own plugin loses the plugin too: "this plugin's `CONNECTORS.md`"
 becomes "the `CONNECTORS.md`". With a merged plugin it stays, since the skill
 is in a plugin there.
 
+**Pruning *Used by*, every shape.** In a delivered `CONNECTORS.md`, the
+*Used by* column of a table names the skills that use a connector. A skill of
+the source repo that does not ship leaves that cell: a `;`-separated clause
+naming only such skills is dropped, a gone name leaves a clause that also names
+a shipped one, and a row left with an empty cell is dropped. A clause that
+names no skill stays.
+
 Every other mention of a source plugin that ships skills matches no pattern and
 is reported as unflattened, because a guess could change what the text means.
 A qualified name or an attribution of a skill that does not ship stays as it is:
@@ -51,6 +58,9 @@ _COND = r"(?:,\s*(?:when|if)\s+installed)?"  # "(`plugin` plugin, when installed
 _ATTRIBUTIONS = ("pp", "cp", "fp")
 # "this plugin's `file`" or "this plugin's [file](…)": a file of the skill's own plugin
 _OWN = re.compile(r"\b(?P<t>[Tt])his\s+plugin's(?=\s+[`\[])")
+_CODE = re.compile(r"`([^`\n]+)`")
+_FENCE = re.compile(r"^\s*(```|~~~)")
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
 class _Verdict:
@@ -119,24 +129,42 @@ class Rewriter:
             )
 
     def rewrite(
-        self, text: str, skill_md_of: str | None = None, *, plugin: str | None = None
+        self,
+        text: str,
+        skill_md_of: str | None = None,
+        *,
+        plugin: str | None = None,
+        connectors: bool = False,
     ) -> Rewritten:
-        """Rewrite one delivered file; `skill_md_of` is set for a SKILL.md, with the skill's `plugin`."""
+        """Rewrite one delivered file; `skill_md_of` is set for a SKILL.md, with the skill's `plugin`.
+
+        `connectors` is set for a `CONNECTORS.md`, whose *Used by* cells lose
+        the skills that do not ship.
+        """
         fm = _FRONTMATTER.match(text) if skill_md_of else None
         fm_end = fm.end() if fm else 0
         edits: list[tuple[int, int, str]] = []
         count = 0
-        skip = (0, 0)
+        skips: list[tuple[int, int]] = []
+        unflattened: list[tuple[str, int]] = []
         if fm:
             pruned = self._prune(text, fm.start(1), fm.end(1), plugin)
             if pruned:
                 start, end, new, n = pruned
                 edits.append((start, end, new))
                 count += n
-                skip = (start, end)
-        unflattened: list[tuple[str, int]] = []
+                skips.append((start, end))
+        if connectors:
+            for start, end, row in self._used_by(text):
+                # flattening still applies to what is left of the row
+                inner = self.rewrite(row) if row else Rewritten(row)
+                edits.append((start, end, inner.text))
+                count += 1 + inner.count
+                at = _line(text, start) - 1
+                unflattened += [(p, at + n) for p, n in inner.unflattened]
+                skips.append((start, end))
         for m in self._pattern.finditer(text) if self._pattern else ():
-            if skip[0] <= m.start() < skip[1]:
+            if any(lo <= m.start() < hi for lo, hi in skips):
                 continue
             new = self._replacement(text, m, m.start() < fm_end)
             if new is KEEP:
@@ -157,6 +185,88 @@ class Rewriter:
         )
 
     # -- pruning -----------------------------------------------------------
+
+    def _gone(self, ref: str) -> bool | None:
+        """For a backticked name: whether it is a source skill the recipient does not get; None for no skill."""
+        m = _REF.fullmatch(ref.removeprefix("/"))
+        if not m:
+            return None
+        plugin, name = m.groups()
+        homes = [
+            p
+            for p, skills in self.skills_of.items()
+            if name in skills and (not plugin or p == plugin)
+        ]
+        if not homes or name == "shared-material":
+            return None
+        return not any(
+            name in self.shipped.get(p, set()) or f"{p}:{name}" in self.elsewhere
+            for p in homes
+        )
+
+    def _used_by(self, text: str) -> list[tuple[int, int, str]]:
+        """Edits that drop the skills that do not ship from the *Used by* cells of the tables in `text`.
+
+        A cell is read as clauses separated by `;`. A clause whose every skill
+        is gone is dropped; in a clause naming kept skills too, only the gone
+        names leave its list. A row whose cell ends up empty is dropped whole
+        (replacement ""). Clauses that name no skill stay.
+        """
+        edits: list[tuple[int, int, str]] = []
+        lines = text.split("\n")
+        starts = [0]
+        for line in lines:
+            starts.append(starts[-1] + len(line) + 1)
+        fence = False
+        col: int | None = None
+        for i, line in enumerate(lines):
+            if _FENCE.match(line):
+                fence, col = not fence, None
+                continue
+            if fence or "|" not in line:
+                col = None
+                continue
+            if col is None:
+                cells = _row_cells(line)
+                nxt = lines[i + 1] if i + 1 < len(lines) else ""
+                if _TABLE_RULE.match(nxt):
+                    names = [c.strip().lower() for c in cells]
+                    col = names.index("used by") if "used by" in names else -1
+                continue
+            if col < 0 or _TABLE_RULE.match(line):
+                continue
+            parts = re.split(r"(?<!\\)\|", line)
+            k = col + (1 if line.lstrip().startswith("|") else 0)
+            if k >= len(parts):
+                continue
+            cell = parts[k].strip()
+            kept = self._kept_cell(cell)
+            if kept == cell:
+                continue
+            if not kept:
+                edits.append((starts[i], starts[i + 1], ""))
+                continue
+            parts[k] = f" {kept} "
+            edits.append((starts[i], starts[i] + len(line), "|".join(parts)))
+        return edits
+
+    def _kept_cell(self, cell: str) -> str:
+        kept = []
+        for clause in re.split(r"\s*;\s*", cell):
+            verdicts = [self._gone(r) for r in _CODE.findall(clause)]
+            gone = [v for v in verdicts if v is not None]
+            if not gone or not all(gone):
+                if any(gone):
+                    for ref in _CODE.findall(clause):
+                        if self._gone(ref):
+                            clause = re.sub(
+                                rf"`{re.escape(ref)}`,\s*|,?\s*`{re.escape(ref)}`",
+                                "",
+                                clause,
+                                count=1,
+                            )
+                kept.append(clause)
+        return "; ".join(c for c in kept if c)
 
     def _prune(
         self, text: str, lo: int, hi: int, plugin: str | None
@@ -252,6 +362,12 @@ def _metadata_parent(
     if rest.startswith((indent, " ", "\t")):
         return None  # metadata has other children after the span
     return head
+
+
+def _row_cells(line: str) -> list[str]:
+    inner = line.strip().removeprefix("|")
+    inner = inner[:-1] if inner.endswith("|") and not inner.endswith("\\|") else inner
+    return re.split(r"(?<!\\)\|", inner)
 
 
 def _line(text: str, pos: int) -> int:

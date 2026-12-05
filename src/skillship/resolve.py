@@ -601,7 +601,8 @@ def rewrite_file(
     if merged:
         text = connectors.retarget(text, path, merged)
     plugin = repo.skills[skill].plugin if skill else None
-    return rw.rewrite(text, skill, plugin=plugin)
+    is_doc = PurePosixPath(path).name == connectors.FILE
+    return rw.rewrite(text, skill, plugin=plugin, connectors=is_doc)
 
 
 def merged_docs(

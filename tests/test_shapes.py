@@ -865,3 +865,30 @@ def test_a_delivered_path_outside_the_tree_is_refused(path):
 
     with pytest.raises(SkillshipError, match="leaves the delivery tree"):
         check_dest(path)
+
+
+def test_used_by_cells_lose_the_skills_that_do_not_ship():
+    text = (
+        "| Category | Server key | Used by |\n"
+        "| --- | --- | --- |\n"
+        "| Books | `books` | `ledger-audit`, `ledger-knowledge`, reads only; never `ledger-audit` |\n"
+        "| Mail | `mail` | `ledger-audit`, connector first; never `ledger-audit` |\n"
+        "| Web | `web` | everything in the browser |\n"
+        "\n"
+        "Run `ledger-audit` by hand.\n"
+    )
+    for rw in (Rewriter(SKILLS_OF, SHIPPED, False), FLAT):
+        out = rw.rewrite(text, connectors=True)
+        assert out.text == (
+            "| Category | Server key | Used by |\n"
+            "| --- | --- | --- |\n"
+            "| Books | `books` | `ledger-knowledge`, reads only |\n"
+            "| Web | `web` | everything in the browser |\n"
+            "\n"
+            "Run `ledger-audit` by hand.\n"
+        )
+        assert out.count == 2
+    # only a CONNECTORS.md is pruned, and a skill of another marketplace counts as there
+    assert FLAT.rewrite(text).text == text
+    there = Rewriter(SKILLS_OF, SHIPPED, False, elsewhere={"ledger:ledger-audit"})
+    assert there.rewrite(text, connectors=True).text == text
