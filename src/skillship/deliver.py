@@ -43,6 +43,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -67,10 +68,19 @@ from skillship.source import SourceRepo
 GITLAB_CI = ".gitlab-ci.yml"
 _BODY_LIMIT = 60_000  # GitHub caps a PR description at 65,536 characters
 _SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)")
-_CONVENTIONAL = re.compile(r"(?P<type>[a-z]+)(\([^)]*\))?(?P<bang>!)?: ")
+_CONVENTIONAL = re.compile(r"(?P<type>[a-z]+)(?:\((?P<scope>[^)]*)\))?(?P<bang>!)?: ")
 _REFERENCE = re.compile(r"(?<![\w/])([#!])(\d+)\b")
 _SUBJECT_LIMIT = 100  # the header length commitlint's conventional preset allows
 _CHANGES_LIMIT = 50  # source commits a message lists; the rest are counted
+
+
+class Aside(str):
+    """A listed source commit whose own scope names only skills the delivery leaves out.
+
+    It touched a delivered file on the way, so it is listed, rescoped to the
+    delivered skills it touched, and never heads the delivery while another
+    commit is listed.
+    """
 
 
 @dataclass
@@ -240,19 +250,67 @@ def source_changes(
     if done.returncode != 0:
         return []
     name = repo.name()
-    changes = []
+    owner = _owners(repo)
+    owned = (owner(f.source) for f in new.files.values() if f.source)
+    shipped = {o for o in owned if o} | set(new.plugins)
+    known = {s.name for s in repo.skills.values()} | set(repo.plugin_names())
+    changes: list[str] = []
     for entry in done.stdout.split("\x01")[1:]:
         subject, *touched = entry.splitlines()
-        if subject.strip() and paths.intersection(touched):
+        hit = paths.intersection(touched)
+        if subject.strip() and hit:
             # `#12` would link to the target repo's issue 12, not the source repo's
-            changes.append(_REFERENCE.sub(rf"{name}\1\2", subject.strip()))
+            subject = _REFERENCE.sub(rf"{name}\1\2", subject.strip())
+            changes.append(_rescoped(subject, known, shipped, hit, owner))
     return changes
+
+
+def _owners(repo: SourceRepo) -> Callable[[str], str | None]:
+    """A function from a source path to the skill, else the plugin, it belongs to."""
+    skills = [
+        (repo.rel(s.path) + "/", s.name)
+        for s in repo.skills.values()
+        if not s.is_shared
+    ]
+
+    def owner(path: str) -> str | None:
+        for prefix, skill in skills:
+            if path.startswith(prefix):
+                return skill
+        parts = path.split("/")
+        return parts[1] if len(parts) > 2 and parts[0] == "plugins" else None
+
+    return owner
+
+
+def _rescoped(
+    subject: str,
+    known: set[str],
+    shipped: set[str],
+    hit: set[str],
+    owner: Callable[[str], str | None],
+) -> str:
+    """`subject`, unless its scope names only skills or plugins this delivery leaves out.
+
+    Such a commit is listed for a delivered file it touched on the way, so its
+    scope becomes the delivered skills of those files, and it comes back as an
+    `Aside`: the target's reader is never told of a skill they do not receive.
+    """
+    m = _CONVENTIONAL.match(subject)
+    scope = {t.strip() for t in (m["scope"] or "").split(",")} - {""} if m else set()
+    if not m or not scope or not scope <= known or scope & shipped:
+        return subject
+    ours = sorted({o for o in map(owner, hit) if o in shipped})
+    scoped = f"({', '.join(ours)})" if ours else ""
+    return Aside(f"{m['type']}{scoped}{m['bang'] or ''}: {subject[m.end() :]}")
 
 
 def headline(changes: list[str]) -> str:
     """The subject of a delivery that brings `changes`: the weightiest one, and how many more."""
 
     def rank(subject: str) -> int:
+        if isinstance(subject, Aside):
+            return -1  # heads the delivery only when nothing else is listed
         m = _CONVENTIONAL.match(subject)
         if not m:
             return 0

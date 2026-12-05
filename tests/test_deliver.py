@@ -366,6 +366,26 @@ def test_several_source_changes_are_listed_under_the_weightiest(
     ]
 
 
+def test_a_commit_about_a_skill_left_out_is_rescoped_to_what_it_ships(
+    distro: Path, target: Path, tmp_path: Path
+):
+    assert run(distro, "deliver", "acme") == 0
+    (distro / "plugins/ledger/skills/tax-report/SKILL.md").write_text(
+        "edited\n", encoding="utf-8"
+    )
+    edit(distro, DRAFT, "feat(tax-report): file the quarterly report")
+    edit(distro, DRAFT, "docs(invoice-draft): explain the totals")
+    assert run(distro, "deliver", "acme") == 0
+    work = checkout(target, tmp_path / "check")
+    # the feat would win, but it is about a skill ACME does not receive
+    assert git(work, "log", "--format=%B", "-1").splitlines()[:4] == [
+        "docs(invoice-draft): explain the totals (+1 more)",
+        "",
+        "- feat(invoice-draft): file the quarterly report",
+        "- docs(invoice-draft): explain the totals",
+    ]
+
+
 def test_a_target_keeps_the_plain_commit_message(
     distro: Path, target: Path, tmp_path: Path
 ):

@@ -440,7 +440,12 @@ Delivery of acme-billing by skillship from source@1f3c…: 3 changed.
 A pull or merge request gets the same title and list. Only subjects are
 copied, never a commit body, and a reference such as `#12` is written as
 `<source>#12`, so it does not link to the target repo's issue 12. When files
-come or go, a commit that changed the distro's profile is listed too. Without
+come or go, a commit that changed the distro's profile is listed too. A commit
+whose scope names only skills or plugins the distro leaves out, and that
+touched a delivered file on the way, is listed under the delivered skills it
+touched instead (`docs(sveltia-cms-scaffold): …` becomes
+`docs(renovate-merge): …`), and heads the message only when nothing else is
+listed. Without
 a last delivery, or when no source commit explains the change (generated files
 only), the message is `chore: deliver <distro> from <source>@<sha>`. A source
 commit's subject can name what a recipient should not read; for such a
