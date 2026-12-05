@@ -21,7 +21,8 @@ Usage:
     python check-distro-locks.py REPO_ROOT [--base REF]   # --base is accepted and ignored
 
 Exit status: 0 = every lock is current (or there are no distros), 1 = a lock is
-stale or cannot be computed, or neither uv nor pipx is installed.
+stale or cannot be computed, the pinned skillship cannot be installed, or
+neither uv nor pipx is installed.
 """
 
 from __future__ import annotations
@@ -31,6 +32,10 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+_UNRESOLVED = (
+    "No solution found when resolving"  # uv's error for a version it cannot find
+)
 
 
 def main() -> int:
@@ -81,19 +86,27 @@ def main() -> int:
             "  FAIL    neither uvx nor pipx found: install uv (https://docs.astral.sh/uv/) to check the distro locks"
         )
         return 1
-    done = subprocess.run(
-        argv,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
+
+    def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            argv, capture_output=True, text=True, encoding="utf-8", check=False
+        )
+
+    done = run(argv)
+    if argv[0] == "uvx" and _UNRESOLVED in done.stderr:
+        # uv answers from its cached index for a while, so a release made since the
+        # pin moved looks missing; refresh once here, not on every run, which would
+        # need the network for each commit
+        done = run([argv[0], "--refresh-package", "skillship", *argv[1:]])
     report = (done.stdout + done.stderr).rstrip()
     print(report)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write(f"### Distro locks (skillship {version})\n\n```\n{report}\n```\n")
+    if done.returncode != 0 and _UNRESOLVED in done.stderr:
+        print(f"  FAIL    skillship {version} cannot be installed: is it released?")
+        return 1
     if done.returncode != 0:
         print(
             f"  FAIL    a distro lock is stale: run `{rerun} lock <name>`, review and commit it"
