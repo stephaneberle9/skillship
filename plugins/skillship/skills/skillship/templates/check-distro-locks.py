@@ -94,9 +94,10 @@ def main() -> int:
 
     done = run(argv)
     if argv[0] == "uvx" and _UNRESOLVED in done.stderr:
-        # uv answers from its cached index for a while, so a release made since the
-        # pin moved looks missing; refresh once here, not on every run, which would
-        # need the network for each commit
+        # a release made since the pin moved looks missing while uv answers from its
+        # cached index; refresh once here, not on every run, which would need the
+        # network for each commit. PyPI's own index can lag for minutes after a
+        # release too, which no refresh fixes: the message below says to wait
         done = run([argv[0], "--refresh-package", "skillship", *argv[1:]])
     report = (done.stdout + done.stderr).rstrip()
     print(report)
@@ -105,7 +106,11 @@ def main() -> int:
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write(f"### Distro locks (skillship {version})\n\n```\n{report}\n```\n")
     if done.returncode != 0 and _UNRESOLVED in done.stderr:
-        print(f"  FAIL    skillship {version} cannot be installed: is it released?")
+        print(
+            f"  FAIL    skillship {version} cannot be installed. If it was released"
+            " in the last few minutes, PyPI's index has not caught up yet: wait a"
+            " minute or two and run again; otherwise check that it is released."
+        )
         return 1
     if done.returncode != 0:
         print(
