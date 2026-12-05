@@ -81,8 +81,12 @@ repo":
    | Copies skills into `.claude/skills` (Claude Code, VS Code), or uploads the zip in Claude Desktop or claude.ai as a plugin named after the file | `archive`, shape `skills` (the default) |
    | Uploads a plugin in Claude Desktop or claude.ai that carries a name and a description of its own | `archive`, shape `plugin` |
    | Adds a marketplace in Claude Code, keeping the source's plugins apart | `archive`, shape `marketplace` |
-   | Gets commits into a repository of their own | `git`, shape `skills` or `marketplace`, with `url`, `branch` and `mode` (`push`, `pull-request` on GitHub, `merge-request` on GitLab) |
+   | Adds a marketplace repository of their own in Claude Code, Claude Desktop or claude.ai, which syncs from it | `git`, shape `marketplace` (`flatten: true` for one plugin), with `url`, `branch` and `mode` (`push`, `pull-request` on GitHub, `merge-request` on GitLab) |
+   | Keeps skills of their own in a repository's `.claude/skills` and wants these beside them | `git`, shape `skills` with `root: .claude`, the same keys |
    | Buys it on Agensi | `agensi` |
+
+   Never offer a `git` target of shape `plugin`: a plugin installs only from a
+   marketplace, so skillship refuses it.
 
    An archive is named `<distro>-<shape>.zip`. A `skills` archive serves
    every client, so start with that one. Add a `plugin` archive to the same

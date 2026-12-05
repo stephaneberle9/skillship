@@ -571,7 +571,7 @@ def test_shape_plugin_lists_a_path_that_leaves_the_plugin(source):
     ]
 
 
-def test_shape_plugin_is_not_a_git_layout_yet(source, capsys):
+def test_shape_plugin_is_no_git_layout(source, capsys):
     write_profile(
         source,
         "acme",
@@ -579,8 +579,11 @@ def test_shape_plugin_is_not_a_git_layout_yet(source, capsys):
         + "targets: [{type: git, url: https://example.invalid/r.git, "
         + "layout: {shape: plugin}}]\n",
     )
-    assert main(["-C", str(source), "lock", "acme"]) == 2
-    assert "shape `plugin` in a `git` target" in capsys.readouterr().err
+    assert main(["-C", str(source), "lock", "acme"]) == 1
+    assert (
+        "shape `plugin` is for archives, not for a `git` target"
+        in capsys.readouterr().err
+    )
 
 
 # -- a flattened marketplace -------------------------------------------------

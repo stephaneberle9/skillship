@@ -319,7 +319,9 @@ def require_implemented(profile: Profile) -> None:
         )
     for target in profile.targets:
         if target["type"] == "git" and target["layout"].shape == "plugin":
-            raise NotImplementedYet(
-                f"{where}: shape `plugin` in a `git` target is not implemented yet; "
-                "use a marketplace with `flatten: true`"
+            # by design, not for want of an implementation: a marketplace repo is
+            # added and synced by the clients, a plugin tree only uploaded by hand
+            raise SkillshipError(
+                f"{where}: shape `plugin` is for archives, not for a `git` target; "
+                "use a marketplace (with `flatten: true` for one plugin) or `skills`"
             )

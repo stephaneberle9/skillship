@@ -383,7 +383,17 @@ package is up to you or your agent: Agensi's sign-in works interactively only.
 ### Deliver into a git repository
 
 A `git` target delivers into a repository the recipient owns, as one signed
-commit (`git commit -S`, so your git configuration picks SSH or GPG):
+commit (`git commit -S`, so your git configuration picks SSH or GPG). Its
+shape is one of two:
+
+- `marketplace`, of several plugins or of one (`flatten: true`), for a
+  marketplace repository: Claude Code, Claude Desktop and claude.ai add it by
+  its URL and sync it from there.
+- `skills`, for a repository that keeps skills of its own: with `root: .claude`
+  the delivered skills land in its `.claude/skills/`, beside the others.
+
+Shape `plugin` is refused: a plugin is installed from a marketplace, so a
+repository holding a bare plugin tree is one that no client installs from.
 
 ```yaml
 targets:
