@@ -62,6 +62,11 @@ _DROPPED_KEYS = (
     "mcpServers", "outputStyles", "lspServers", "dependencies", "license",
 )  # fmt: skip
 
+# Fields of a source marketplace entry a delivered entry keeps: how a catalog
+# names, sorts and finds the plugin. The others change what the plugin does or
+# say where it comes from, and stay with the source.
+_CATALOG_KEYS = ("displayName", "category", "tags", "keywords")
+
 
 @dataclass
 class BuildResult:
@@ -321,6 +326,30 @@ def _description(repo: SourceRepo, layout: Layout, entry: dict[str, Any]) -> str
     return value if isinstance(value, str) else None
 
 
+def _catalog_fields(
+    repo: SourceRepo, layout: Layout, entry: dict[str, Any]
+) -> dict[str, Any]:
+    """The catalog fields the source marketplace lists for a delivered plugin.
+
+    A merged plugin has a name of its own, and gets the other fields only when
+    every source plugin it is made of has the same value.
+    """
+    plugins = repo.marketplace().get("plugins")
+    listed = {
+        p.get("name"): p
+        for p in (plugins if isinstance(plugins, list) else [])
+        if isinstance(p, dict)
+    }
+    entries = [listed.get(n, {}) for n in entry.get("from", [entry["name"]])]
+    return {
+        key: entries[0][key]
+        for key in _CATALOG_KEYS
+        if key in entries[0]
+        and all(e.get(key) == entries[0][key] for e in entries)
+        and not (layout.merged and key == "displayName")
+    }
+
+
 def _marketplace(
     repo: SourceRepo,
     layout: Layout,
@@ -333,6 +362,7 @@ def _marketplace(
         description = _description(repo, layout, plugins[name])
         if description:
             item["description"] = description
+        item.update(_catalog_fields(repo, layout, plugins[name]))
         item["source"] = f"./plugins/{name}"
         entries.append(item)
     owner = repo.marketplace().get("owner") or {"name": repo.name()}

@@ -130,6 +130,11 @@ repo":
      a `seeded` entry, from the template a new plugin repository is created
      from where the source repo has one. The list is shared by every distro,
      so later marketplace targets get the files too.
+   - **Catalog fields**: `displayName`, `category`, `tags` and `keywords` of
+     each delivered plugin come from its entry in the source repo's
+     `marketplace.json`. Compare that entry with the fields the target
+     marketplace's own entries carry, and fill in at the source what is
+     missing; a value added in the target is gone after the next delivery.
    - **Files only the recipient can write**: the root `README.md`,
      `CONTRIBUTING.md`, and `AGENTS.md` with a `CLAUDE.md` that imports it.
      skillship generates none of them for a marketplace, and a copy of the

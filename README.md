@@ -212,6 +212,12 @@ layout:
 A generated `plugin.json` keeps the source plugin's fields except `repository`,
 `homepage` and component paths, and its `dependencies` name only plugins that
 ship, plus those of other marketplaces, `provided` plugins among them.
+A generated `marketplace.json` takes each entry's `displayName`, `category`,
+`tags` and `keywords` from the plugin's entry in the source repo's
+`marketplace.json`, as written there; a `flatten: true` plugin gets the last
+three, each only when all source plugins it merges agree on it. Fill them in at
+the source: a delivery sets its plugins' entries anew, so a field added in the
+recipient's marketplace is gone after the next one.
 `layout.root` puts the tree in a
 subdirectory, and `layout.marketplace` names the marketplace (default: the
 distro name). A `git` target takes the shapes `skills` and `marketplace`.

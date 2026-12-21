@@ -239,6 +239,59 @@ def test_shape_marketplace_delivers_the_source_plugins_with_trimmed_manifests(so
     assert record["plugins/billing/README.md"]["ownership"] == "owned"
 
 
+def list_in_source(source, **entries):
+    """Set further fields of plugin entries in the source repo's marketplace.json."""
+    path = source / ".claude-plugin/marketplace.json"
+    doc = json.loads(path.read_text())
+    for entry in doc["plugins"]:
+        entry.update(entries.get(entry["name"], {}))
+    path.write_text(json.dumps(doc))
+
+
+def entries_of(files):
+    market = json.loads(files[".claude-plugin/marketplace.json"])
+    return {entry.pop("name"): entry for entry in market["plugins"]}
+
+
+def test_a_marketplace_entry_keeps_the_source_entrys_catalog_fields(source):
+    catalog = {
+        "displayName": "ACME Billing",
+        "category": "finance",
+        "tags": ["invoices"],
+        "keywords": ["invoice", "VAT"],
+    }
+    other = {"homepage": "https://example.invalid", "metadata": {"team": "books"}}
+    list_in_source(source, billing=catalog | other | {"description": "Internal."})
+    assert entries_of(build(source, INCLUDE, "{shape: marketplace}")) == {
+        "billing": {
+            "description": "Billing skills.",  # plugin.json's, as before
+            **catalog,
+            "source": "./plugins/billing",
+        },
+        "ledger": {"description": "Ledger skills.", "source": "./plugins/ledger"},
+    }
+
+
+def test_a_merged_entry_keeps_the_catalog_fields_its_sources_agree_on(source):
+    list_in_source(
+        source,
+        billing={"category": "finance", "keywords": ["invoice"], "displayName": "B"},
+        ledger={"category": "finance", "keywords": ["books"], "displayName": "B"},
+    )
+    files = build(
+        source,
+        INCLUDE,
+        "{shape: marketplace, flatten: true, plugin-name: acme, plugin-description: A.}",
+    )
+    assert entries_of(files) == {
+        "acme": {
+            "description": "A.",
+            "category": "finance",
+            "source": "./plugins/acme",
+        }
+    }
+
+
 def test_shape_marketplace_readme_lists_the_shipped_skills_only(source):
     readme = build(source, INCLUDE, "{shape: marketplace}")["plugins/billing/README.md"]
     assert readme.startswith("# billing\n\nBilling skills.\n\n## Skills\n")
