@@ -26,6 +26,12 @@ from that version to the new one, for the recipient to apply if they want it.
 The record's `source-sha256` names the version announced last, so each change is
 announced once.
 
+In `pull-request` and `merge-request` mode the delivery replaces the one on the
+branch `skillship/<distro>`. The commits others added to that branch are carried
+over onto the new delivery, and `deliver` stops when one of them no longer
+applies or changes a delivered file, so a reviewer's work is never lost
+silently; `--overwrite-branch` discards them.
+
 After committing, `deliver` runs each target-file set's `gate`, so a delivery
 that would fail the recipient's checks is never pushed. The gate runs in the
 source repo and reads the clone as data (`{target}`): nothing of the
@@ -549,13 +555,22 @@ def deliver_git(
     *,
     dry_run: bool = False,
     overwrite: list[str] | None = None,
+    overwrite_branch: bool = False,
 ) -> Outcome:
     """Deliver into one `git` target, with the CI credentials when they are set (see `ci`)."""
     with ci.credentials(target["url"], config.forge_of(target)) as ci_ident:
         # the CI identity and key come last, so they win over the source repo's
         ident = identity(repo.root) + (ci_ident or [])
         return _deliver_git(
-            repo, profile, lock, lock_digest, target, dry_run, overwrite, ident
+            repo,
+            profile,
+            lock,
+            lock_digest,
+            target,
+            dry_run,
+            overwrite,
+            overwrite_branch,
+            ident,
         )
 
 
@@ -567,6 +582,7 @@ def _deliver_git(
     target: dict[str, Any],
     dry_run: bool,
     overwrite: list[str] | None,
+    overwrite_branch: bool,
     ident: list[str],
 ) -> Outcome:
     out = Outcome()
@@ -653,17 +669,33 @@ def _deliver_git(
             sign=not dry_run,
             ident=ident,
         )
+        delivered_commit = gitops.git(clone, "rev-parse", "HEAD").strip()
+        head = "" if mode == "push" else f"skillship/{profile.name}"
+        seen = gitops.fetch_head(clone, branch, head) if head else ""
+        if seen:
+            _carry_over(
+                clone,
+                profile.name,
+                target["url"],
+                record,
+                head,
+                discard=overwrite_branch,
+                sign=not dry_run,
+                ident=ident,
+                out=out,
+            )
         for name, command in new.gates:
             _gate(repo.root, clone, name, command, f"origin/{branch}")
         stat = gitops.git(
-            clone, "show", "--stat=1000", "--stat-graph-width=20", "--format=", "HEAD"
-        ).rstrip()
+            clone, "show", "--stat=1000", "--stat-graph-width=20", "--format=",
+            delivered_commit,
+        ).rstrip()  # fmt: skip
         said = [f"  {line}" for line in change_list(changes).splitlines()]
         if dry_run:
             out.say(f"{target['url']}: would deliver to `{branch}` ({mode}):")
             out.lines += said + stat.splitlines()
             return out
-        _push(clone, profile, target, forge, mode, branch, source, changes, out)
+        _push(clone, profile, target, forge, branch, head, seen, source, changes, out)
         out.lines += said + stat.splitlines()
         return out
     finally:
@@ -1124,6 +1156,125 @@ def _commit(
         )
 
 
+def _is_delivery(message: str, name: str) -> bool:
+    """Whether a commit message is one `_commit` writes for the distro `name`."""
+    if re.search(
+        rf"^Delivery of {re.escape(name)} by skillship from \S+@[0-9a-f]{{40,64}}: ",
+        message,
+        re.MULTILINE,
+    ):
+        return True
+    return message.startswith(f"chore: deliver {name} from ") and bool(
+        re.search(
+            r"^Delivered by skillship from \S+@[0-9a-f]{40,64}: ", message, re.MULTILINE
+        )
+    )
+
+
+def _carry_over(
+    clone: Path,
+    name: str,
+    url: str,
+    record: dict[str, Any],
+    head: str,
+    *,
+    discard: bool,
+    sign: bool,
+    ident: list[str],
+    out: Outcome,
+) -> None:
+    """Replay the commits others added to the branch `head` onto the new delivery.
+
+    Each keeps its author and message; the deliverer commits and signs it, like
+    the delivery it now sits on. A commit whose change the delivery or the target
+    branch already holds is dropped. Merge commits are not replayed: the delivery
+    starts from the target branch as it is, so what they merged is already there.
+    """
+    shas = gitops.git(
+        clone, "rev-list", "--reverse", "--topo-order", "refs/skillship/head",
+        "^HEAD^", "^refs/skillship/base",
+    ).split()  # fmt: skip
+    records, entries = read_records(clone), _listed(clone, record)
+    discard_hint = (
+        f"or discard every commit added to `{head}` with `--overwrite-branch`."
+    )
+    for sha in shas:
+        parents, label, message = gitops.git(
+            clone, "show", "--no-patch", "--format=%P%x00%h %s (%an)%x00%B", sha
+        ).split("\0", 2)
+        if _is_delivery(message, name):
+            continue
+        if discard:
+            out.say(f"  discards {label} from `{head}`")
+            continue
+        if " " in parents:
+            if gitops.git(clone, "diff-tree", "--cc", "--no-commit-id", sha).strip():
+                out.say(
+                    f"  {label} merged by hand on `{head}` is not carried over; "
+                    "check that the result still holds what it decided"
+                )
+            continue
+        signing = ["-S"] if sign else []
+        config = [] if sign else ["-c", "commit.gpgsign=false"]
+        done = gitops.run(
+            clone, "git", *config, *ident, "cherry-pick", *signing, sha, check=False
+        )
+        if done.returncode == 0:
+            out.say(f"  carries over {label} from `{head}`")
+            continue
+        conflicts = gitops.git(
+            clone, "-c", "core.quotePath=false", "diff", "--name-only",
+            "--diff-filter=U",
+        ).splitlines()  # fmt: skip
+        if conflicts:
+            raise SkillshipError(
+                f"{url}: a commit added to `{head}` does not apply to this delivery:\n"
+                f"  {label}\n"
+                + "\n".join(f"    {path}" for path in conflicts)
+                + "\nNothing was pushed. Merge the open request first and deliver "
+                "again, bring the change into the source or the target branch, "
+                + discard_hint
+            )
+        if gitops.git(clone, "status", "--porcelain").strip():
+            raise SkillshipError(
+                f"cannot carry over {label}:\n{(done.stderr or done.stdout).strip()}"
+            )
+        # nothing left of it: the delivery or the target branch holds the change
+        gitops.git(clone, "cherry-pick", "--skip")
+    changed = [f"  {d.path} ({d.change})" for d in drift(clone, record)]
+    if read_records(clone) != records:
+        changed.append(f"  {RECORD} (modified)")
+    if changed:
+        raise SkillshipError(
+            f"{url}: commits added to `{head}` change files this delivery writes:\n"
+            + "\n".join(changed)
+            + "\nNothing was pushed. The next delivery would undo such a change, so "
+            "make it in the source and deliver again, " + discard_hint
+        )
+    for plugin, entry in _listed(clone, record).items():
+        if entry != entries.get(plugin):
+            out.say(
+                f"  `{head}` changes the {MARKETPLACE} entry of `{plugin}`; a delivery "
+                "after the merge sets it back"
+            )
+
+
+def _listed(clone: Path, record: dict[str, Any]) -> dict[str, Any]:
+    """The target's marketplace entries of the plugins `record` delivers."""
+    path = inside(clone, MARKETPLACE)
+    if not record.get("plugins") or not path.is_file():
+        return {}
+    try:
+        plugins = json.loads(path.read_text(encoding="utf-8"))["plugins"]
+        return {
+            e["name"]: e
+            for e in plugins
+            if isinstance(e, dict) and e.get("name") in record["plugins"]
+        }
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SkillshipError(f"the target's {MARKETPLACE} is not valid: {exc}") from exc
+
+
 def _gate(root: Path, clone: Path, name: str, command: str, base: str) -> None:
     """Run a gate in the source repo `root`, against the target clone.
 
@@ -1152,22 +1303,39 @@ def _push(
     profile: Profile,
     target: dict[str, Any],
     forge: str | None,
-    mode: str,
     branch: str,
+    head: str,
+    seen: str,
     source: str,
     changes: list[str],
     out: Outcome,
 ) -> None:
-    if mode == "push":
+    """Push to `branch`, or propose it: replace `head`, last seen at `seen`, and open a request."""
+    if not head:
         gitops.git(clone, "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}")
         out.say(f"{target['url']}: pushed to `{branch}`")
         return
-    head = f"skillship/{profile.name}"
-    gitops.git(clone, "push", "--quiet", "--force", "origin", f"HEAD:refs/heads/{head}")
+    ref = f"refs/heads/{head}"
+    # the lease refuses the push when someone added a commit since `head` was read
+    done = gitops.run(
+        clone, "git", "push", "--quiet", f"--force-with-lease={ref}:{seen}",
+        "origin", f"HEAD:{ref}", check=False,
+    )  # fmt: skip
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip()
+        now = gitops.git(clone, "ls-remote", "origin", ref, check=False).split()
+        if now and now[0] != seen:
+            raise SkillshipError(
+                f"{target['url']}: `{head}` changed while the delivery was prepared; "
+                "nothing was pushed. Deliver again to take the new commits along."
+            )
+        raise SkillshipError(f"cannot push `{head}`:\n{detail}")
     assert forge
     body = (
         f"Delivered by skillship from `{source}`.\n\n"
-        f"The branch `{head}` is rewritten by every delivery until this is merged.\n"
+        f"Every delivery until this is merged rewrites the branch `{head}` and "
+        "carries over the commits you add to it. A change to a delivered file "
+        "belongs in the source instead: it stops the next delivery.\n"
     )
     if changes:
         body += f"\n## Changes\n\n{change_list(changes)}"

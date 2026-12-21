@@ -96,6 +96,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="replace this recipient-changed file of a git target (repeatable)",
     )
     deliver.add_argument(
+        "--overwrite-branch",
+        action="store_true",
+        help="discard the commits others added to the branch of the open pull or "
+        "merge request, instead of carrying them over",
+    )
+    deliver.add_argument(
         "--out",
         default="dist",
         help="output directory of archive targets (default: dist/ in the source repo)",
@@ -377,6 +383,7 @@ def _deliver(repo: SourceRepo, args: argparse.Namespace) -> int:
                 t,
                 dry_run=args.dry_run,
                 overwrite=args.overwrite,
+                overwrite_branch=args.overwrite_branch,
             )
             for line in outcome.lines:
                 print(line)

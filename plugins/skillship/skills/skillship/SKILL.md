@@ -348,6 +348,21 @@ fits this recipient means the distro should stop shipping that file, or the
 recipient keeps a fork of it. Leave the applied patches uncommitted until the
 user asks to commit, then deliver.
 
+## Commits on the open pull or merge request
+
+A delivery rewrites the branch `skillship/<name>` and carries over the commits
+others added to it; the output names each one. When `deliver` stops on such a
+commit, nothing was pushed. Show the user the commit it names, then:
+
+| `deliver` says the commits | What to do |
+| --- | --- |
+| "change files this delivery writes" | Make the change in the source repo, commit it when the user asks, deliver again |
+| "does not apply to this delivery" | Have the open request merged first, or bring the change into the source or the target branch |
+| "changed while the delivery was prepared" | Deliver again |
+
+`deliver <name> --overwrite-branch` throws away every added commit. Those are
+someone else's work, so use it only when the user says so.
+
 ## Agensi
 
 An `agensi` target builds `dist/<name>/agensi/<name>.zip` and

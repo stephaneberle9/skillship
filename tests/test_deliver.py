@@ -1193,3 +1193,213 @@ def test_ci_retitles_the_open_merge_request(
     monkeypatch.setitem(gitops.EXTRA_ENV, "GITLAB_TOKEN", "t")
     assert gitops.open_pull_request(clone, "gitlab", "main", "h", "T", "B") == "u"
     assert calls[1] == ("PUT", {"title": "T", "description": "B"})
+
+
+# -- the branch of a pull or merge request ------------------------------------
+
+HEAD = "skillship/acme"
+
+
+@pytest.fixture
+def proposed(
+    distro: Path, target: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, list[str]]:
+    """The distro delivered once by pull request, and the descriptions `gh` received."""
+    bodies: list[str] = []
+
+    def fake(clone, forge, base, head, title, body):
+        assert (forge, base, head) == ("github", "main", HEAD)
+        bodies.append(body)
+        return "https://pr/1"
+
+    monkeypatch.setattr("skillship.deliver.gitops.open_pull_request", fake)
+    write_profile(distro, "acme", profile(target, "    mode: pull-request\n"))
+    assert run(distro, "lock", "acme") == 0
+    commit(distro, "deliver by pull request")
+    assert run(distro, "deliver", "acme") == 0
+    return distro, bodies
+
+
+def review(target: Path, tmp: Path, files: dict[str, str], message: str) -> Path:
+    """Add a commit by another author to the open request's branch, as its reviewer would."""
+    work = tmp / "review"
+    if not work.exists():
+        git(tmp, "clone", "-q", "-b", HEAD, str(target), str(work))
+    git(work, "fetch", "-q", "origin")
+    git(work, "reset", "-q", "--hard", f"origin/{HEAD}")
+    for rel, text in files.items():
+        (work / rel).parent.mkdir(parents=True, exist_ok=True)
+        (work / rel).write_bytes(text.encode())
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", message, "--author", "Rae <rae@example.invalid>")
+    git(work, "push", "-q", "origin", f"HEAD:{HEAD}")
+    return work
+
+
+def on_branch(target: Path) -> list[str]:
+    """The subjects of the branch's commits, oldest first."""
+    log = git(target, "log", "--reverse", "--format=%s", f"main..{HEAD}")
+    return log.splitlines()
+
+
+def test_commits_added_to_the_request_are_carried_over(
+    proposed: tuple[Path, list[str]], target: Path, tmp_path: Path, capsys
+):
+    source, bodies = proposed
+    review(
+        target, tmp_path, {"README.md": "# ACME plugins\n\nBilling.\n"}, "docs: list"
+    )
+    review(target, tmp_path, {"docs/use.md": "Ask Rae.\n"}, "docs: say whom to ask")
+    for n in (1, 2):  # the second one finds commits it carried over itself
+        edit(source, DRAFT, f"fix(invoice-draft): change {n}")
+        capsys.readouterr()
+        assert run(source, "deliver", "acme") == 0
+        out = capsys.readouterr().out
+        assert "docs: list (Rae) from `skillship/acme`" in out
+        assert on_branch(target)[1:] == ["docs: list", "docs: say whom to ask"]
+    assert len(on_branch(target)) == 3  # one delivery, not one per run
+    assert "change 2" in git(
+        target,
+        "show",
+        f"{HEAD}:{KNOWLEDGE.replace('invoice-knowledge', 'invoice-draft')}",
+    )
+    assert git(target, "show", f"{HEAD}:docs/use.md") == "Ask Rae.\n"
+    assert git(target, "log", "-1", "--format=%an", HEAD) == "Rae\n"
+    assert "gpgsig" in git(target, "cat-file", "-p", HEAD)
+    assert "carries over the commits you add to it" in bodies[-1]
+
+
+def test_a_dry_run_names_the_commits_it_would_carry_over(
+    proposed: tuple[Path, list[str]], target: Path, tmp_path: Path, capsys
+):
+    source, _ = proposed
+    review(target, tmp_path, {"docs/use.md": "Ask Rae.\n"}, "docs: say whom to ask")
+    before = git(target, "rev-parse", HEAD)
+    capsys.readouterr()
+    assert run(source, "deliver", "acme", "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "carries over" in out and "docs: say whom to ask (Rae)" in out
+    assert KNOWLEDGE in out  # the stat is the delivery's, not the last commit's
+    assert git(target, "rev-parse", HEAD) == before
+
+
+def test_a_request_commit_to_a_delivered_file_stops_until_it_is_upstream(
+    proposed: tuple[Path, list[str]], target: Path, tmp_path: Path, capsys
+):
+    source, _ = proposed
+    gate = "ci/checks/readme.md"
+    review(target, tmp_path, {"checks/README.md": "# Our checks\n"}, "docs: rename")
+    before = git(target, "rev-parse", HEAD)
+    assert run(source, "deliver", "acme") == 1
+    err = capsys.readouterr().err
+    assert "change files this delivery writes" in err
+    assert "checks/README.md (modified)" in err and "--overwrite-branch" in err
+    assert git(target, "rev-parse", HEAD) == before
+
+    (source / gate).write_text("# Our checks\n", encoding="utf-8")
+    commit(source, "docs: rename the checks")
+    assert run(source, "deliver", "acme") == 0
+    assert len(on_branch(target)) == 1  # nothing left of the commit to carry over
+    assert git(target, "show", f"{HEAD}:checks/README.md") == "# Our checks\n"
+
+
+def test_a_request_commit_to_the_record_stops(
+    proposed: tuple[Path, list[str]], target: Path, tmp_path: Path, capsys
+):
+    source, _ = proposed
+    doc = json.loads(git(target, "show", f"{HEAD}:.skillship.json"))
+    del doc["distros"]["acme"]["files"][KNOWLEDGE]
+    text = json_text(doc, sort_keys=True, ensure_ascii=True)
+    review(target, tmp_path, {".skillship.json": text}, "chore: forget a file")
+    assert run(source, "deliver", "acme") == 1
+    assert ".skillship.json (modified)" in capsys.readouterr().err
+
+
+def test_a_request_commit_that_no_longer_applies_stops(
+    proposed: tuple[Path, list[str]], target: Path, tmp_path: Path, capsys
+):
+    source, _ = proposed
+    review(target, tmp_path, {"README.md": "# Rae's plugins\n"}, "docs: retitle")
+    recipient_commit(target, tmp_path, {"README.md": "# Everyone's plugins\n"})
+    before = git(target, "rev-parse", HEAD)
+    assert run(source, "deliver", "acme") == 1
+    err = capsys.readouterr().err
+    assert "does not apply to this delivery" in err
+    assert "docs: retitle (Rae)\n    README.md\n" in err
+    assert git(target, "rev-parse", HEAD) == before
+
+    assert run(source, "deliver", "acme", "--overwrite-branch") == 0
+    assert "discards" in capsys.readouterr().out
+    assert len(on_branch(target)) == 1
+    assert git(target, "show", f"{HEAD}:README.md") == "# Everyone's plugins\n"
+
+
+def test_what_the_target_branch_holds_is_not_carried_over(
+    proposed: tuple[Path, list[str]], target: Path, tmp_path: Path
+):
+    source, _ = proposed
+    guide = {"docs/use.md": "Ask Rae.\n"}
+    review(target, tmp_path, guide, "docs: say whom to ask")
+    recipient_commit(
+        target, tmp_path, guide
+    )  # the same change, as a squash merge has it
+    work = review(target, tmp_path, {"docs/faq.md": "None yet.\n"}, "docs: start a FAQ")
+    git(work, "fetch", "-q", "origin")
+    git(work, "merge", "-q", "--no-edit", "origin/main")
+    git(work, "push", "-q", "origin", f"HEAD:{HEAD}")
+    edit(source, DRAFT, "fix(invoice-draft): round the totals")
+    assert run(source, "deliver", "acme") == 0
+    assert on_branch(target)[1:] == ["docs: start a FAQ"]
+    assert git(target, "merge-base", "main", HEAD) == git(target, "rev-parse", "main")
+
+
+def test_a_merge_resolved_by_hand_is_pointed_out(
+    proposed: tuple[Path, list[str]], target: Path, tmp_path: Path, capsys
+):
+    source, _ = proposed
+    work = review(target, tmp_path, {"docs/use.md": "Ask Rae.\n"}, "docs: contact")
+    recipient_commit(target, tmp_path, {"docs/faq.md": "None yet.\n"})
+    git(work, "fetch", "-q", "origin")
+    git(work, "merge", "-q", "--no-commit", "origin/main")
+    (work / "docs/use.md").write_bytes(b"Ask Rae or Kim.\n")  # in neither parent
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "Merge main")
+    git(work, "push", "-q", "origin", f"HEAD:{HEAD}")
+    assert run(source, "deliver", "acme") == 0
+    out = capsys.readouterr().out
+    assert "Merge main (Test) merged by hand on `skillship/acme` is not carried" in out
+    assert on_branch(target)[1:] == ["docs: contact"]
+
+
+def test_a_request_commit_to_a_delivered_entry_is_pointed_out(
+    proposed: tuple[Path, list[str]], target: Path, tmp_path: Path, capsys
+):
+    source, _ = proposed
+    market = ".claude-plugin/marketplace.json"
+    doc = json.loads(git(target, "show", f"{HEAD}:{market}"))
+    doc["plugins"][-1]["category"] = "finance"
+    review(target, tmp_path, {market: json_text(doc)}, "chore: add a category")
+    assert run(source, "deliver", "acme") == 0
+    assert (
+        "entry of `acme-billing`; a delivery after the merge" in capsys.readouterr().out
+    )
+    doc = json.loads(git(target, "show", f"{HEAD}:{market}"))
+    assert doc["plugins"][-1]["category"] == "finance"
+
+
+def test_a_commit_added_during_the_delivery_is_not_overwritten(
+    proposed: tuple[Path, list[str]],
+    target: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+):
+    source, _ = proposed
+
+    def late(*args):
+        review(target, tmp_path, {"docs/use.md": "Ask Rae.\n"}, "docs: late")
+
+    monkeypatch.setattr("skillship.deliver._gate", late)
+    assert run(source, "deliver", "acme") == 1
+    assert "changed while the delivery was prepared" in capsys.readouterr().err
+    assert on_branch(target)[1:] == ["docs: late"]

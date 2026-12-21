@@ -100,6 +100,24 @@ def clone(url: str, branch: str | None, dest: Path) -> str:
     return branch or head
 
 
+def fetch_head(clone_dir: Path, base: str, head: str) -> str:
+    """Fetch the branch `head` with its history; returns its commit, "" when it does not exist.
+
+    The history of `base` comes along as `refs/skillship/base`, since the clone
+    is shallow and the commits of `head` alone are those `base` does not hold.
+    """
+    if not git(clone_dir, "ls-remote", "origin", f"refs/heads/{head}").strip():
+        return ""
+    shallow = git(clone_dir, "rev-parse", "--is-shallow-repository").strip() == "true"
+    git(
+        clone_dir, "fetch", "--quiet", "--no-tags",
+        *(["--unshallow"] if shallow else []), "origin",
+        f"+refs/heads/{base}:refs/skillship/base",
+        f"+refs/heads/{head}:refs/skillship/head",
+    )  # fmt: skip
+    return git(clone_dir, "rev-parse", "refs/skillship/head").strip()
+
+
 def patch(path: str, before: bytes, after: bytes) -> bytes:
     """A `git apply`-able patch of `path` from `before` to `after`."""
     work = Path(tempfile.mkdtemp(prefix="skillship-diff-"))

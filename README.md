@@ -576,6 +576,32 @@ the recipient already has, and `deliver` no longer stops on that file; the
 same goes for a deleted file that no longer ships. To discard a recipient's
 change instead, deliver with `--overwrite PATH`.
 
+### Commits on the pull or merge request
+
+Every delivery in `pull-request` or `merge-request` mode rewrites the branch
+`skillship/<distro>` with one fresh delivery commit on top of the target
+branch. Commits others added to that branch, such as a reviewer's fix, are
+**carried over**: `deliver` replays each onto the new delivery, before the
+gates run. The author and message stay theirs; the commit is made and signed by
+whoever delivers, like the delivery itself. `deliver`, also with `--dry-run`,
+names each one.
+
+`deliver` stops, and leaves the branch as it is, when a commit
+
+- **changes a delivered file** (or `.skillship.json`): the next delivery would
+  undo it, so the change belongs in the source repo. Once the source holds it,
+  the next delivery passes.
+- **no longer applies**, because the delivery or the target branch changed the
+  same lines.
+- **arrives while the delivery is prepared**: deliver again to take it along.
+
+`--overwrite-branch` discards the added commits instead. A commit whose change
+the source or the target branch holds by now is dropped. Merge commits are not
+replayed, since the delivery starts from the target branch as it is; `deliver`
+says so when one of them resolved a conflict by hand. A change amended into the
+delivery commit itself cannot be told from the delivery and is replaced, so add
+a commit of its own.
+
 ### Deliver from CI
 
 The reusable workflow `.github/workflows/distros.yml` delivers from GitHub
@@ -722,6 +748,7 @@ others. It runs the CLI through `uvx` in every agent, so it needs
 | `skillship build <name> [--out DIR]` | Builds a staging tree per layout, the archives and the Agensi pack from the lock into `DIR` (default `dist/`) |
 | `skillship deliver <name> [--target TYPE] [--dry-run]` | Runs the distro's targets, or those of one type; `--dry-run` pushes nothing and builds no archive |
 | `skillship deliver … --overwrite PATH` | Replaces a delivered file the recipient changed; repeatable |
+| `skillship deliver … --overwrite-branch` | Discards the commits others added to the pull or merge request's branch |
 | `skillship drift <name> [--out DIR]` | Reports recipient-side changes to delivered files and writes merge-back patches to `DIR/<name>/drift/` |
 | `skillship list [--auto] [--json]` | Lists the distros, or those marked `auto: true`; `--json` adds each one's secret-name key and target types |
 | `skillship -C DIR …` | Uses `DIR` as the source repo instead of the git work tree around the current directory |
